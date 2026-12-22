@@ -38,14 +38,19 @@ def flight_config(csv_base_url: str) -> dict[str, str]:
     }
 
 
+def config_map(config: dict[str, str]) -> tuple[str, list]:
+    """SQL and arguments for the config MAP. Keys and values are bound as two lists:
+    DuckDB numbers the ? marks in MAP {?: ?, ?: ?} keys first, which scrambles the pairs."""
+    return "MAP(?::VARCHAR[], ?::VARCHAR[])", [list(config), list(config.values())]
+
+
 def deploy(con, name: str, config: dict[str, str]) -> str:
     """Create the Flight, or update the one with this name. Returns its id."""
     found = con.execute(
         'SELECT flight_id FROM MD_LIST_FLIGHTS(owner_only := true, "limit" := 1000) WHERE flight_name = ?',
         [name],
     ).fetchall()
-    map_sql = "MAP {" + ", ".join("?: ?" for _ in config) + "}"
-    map_args = [x for pair in config.items() for x in pair]
+    map_sql, map_args = config_map(config)
     body = [build_source(), (HERE / "requirements.txt").read_text(encoding="utf-8")]
     if found:
         flight_id = str(found[0][0])
@@ -80,7 +85,7 @@ def run_and_wait(con, flight_id: str) -> str:
             [flight_id, number],
         ).fetchone()[0].removeprefix("RUN_STATUS_")
     logs = con.execute(
-        "SELECT * FROM MD_GET_FLIGHT_LOGS(flight_id := ?::UUID, run_number := ?::UBIGINT, "
+        "SELECT COLUMNS(*)::VARCHAR FROM MD_GET_FLIGHT_LOGS(flight_id := ?::UUID, run_number := ?::UBIGINT, "
         "\"order\" := 'asc', \"limit\" := 400)", [flight_id, number],
     )
     for row in logs.fetchall():
