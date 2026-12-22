@@ -1,5 +1,7 @@
 """MotherDuck Flight: load the nine finance CSVs into the bronze schema.
 
+Stored by MotherDuck as: vPIC_finance_data_synthetic
+
 Config (environment variables; empty means the default):
     TARGET_DATABASE   MotherDuck database (default vPIC_finance_data_synthetic)
     CSV_BASE_URL      required: https:// folder URL, or a local folder path
