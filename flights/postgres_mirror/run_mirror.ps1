@@ -10,7 +10,7 @@
 # --- Postgres source (edit if yours differ) ---------------------------------
 $env:PGHOST     = "localhost"
 $env:PGPORT     = "5432"
-$env:PGDATABASE = "vpic_lite"
+$env:PGDATABASE = "vPIC_database"
 $env:PGUSER     = "vpic_reader"      # the read-only role; "postgres" also works
 $env:PGSSLMODE  = "disable"          # local Postgres without TLS
 
