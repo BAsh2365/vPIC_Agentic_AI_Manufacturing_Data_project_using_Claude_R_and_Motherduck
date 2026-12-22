@@ -1,0 +1,10 @@
+table_name,row_count
+cost_centers,464
+data_quality_log,34193
+gl_entries,345751
+goods_receipts,111838
+invoices,30953
+payments,21567
+po_lines,141508
+purchase_orders,40000
+suppliers,812
