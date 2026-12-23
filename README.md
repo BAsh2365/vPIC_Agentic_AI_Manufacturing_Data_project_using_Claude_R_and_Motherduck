@@ -59,7 +59,7 @@ The synthetic data joins to vPIC through real manufacturer, make, model and coun
 
 ## Data model
 
-The model is shown in three steps, from the design down to the real tables, as [Qlik's guide](https://www.qlik.com/us/data-modeling) describes. The analysis layer is drawn as a star schema, following [Microsoft's guide](https://learn.microsoft.com/en-us/power-bi/guidance/star-schema): a **fact table** holds events and numbers, and **dimension tables** describe who, what and where.
+The model is shown here, based on [Qlik's guide](https://www.qlik.com/us/data-modeling). The analysis layer is drawn as a star schema, following [Microsoft's guide](https://learn.microsoft.com/en-us/power-bi/guidance/star-schema): a **fact table** holds events and numbers, and **dimension tables** describe who, what, and where.
 
 ### 1. The design
 
