@@ -334,7 +334,12 @@ mix <- as_tibble(dbGetQuery(con, "SELECT make || ' ' || model || ' ' || model_ye
 mix_x <- as.matrix(mix[-1]); set.seed(SEED)
 km <- map(2:6, ~ kmeans(mix_x, .x, nstart = 20)); cl_sil <- map_dbl(km, ~ mean(silhouette(.x$cluster, dist(mix_x))[, 3])); km <- km[[which.max(cl_sil)]]; cl_k <- nrow(km$centers)
 stand_out <- apply(km$centers - matrix(colMeans(mix_x), cl_k, ncol(mix_x), byrow = TRUE), 1, function(v) colnames(mix_x)[which.max(v)])
-cl_points <- as_tibble(prcomp(mix_x)$x[, 1:2]) %>% mutate(car = nice_car(mix$car), Group = factor(paste0(km$cluster, ": ", stand_out[km$cluster])))
+# The sign of a component is arbitrary, so fix it: engine on the left, airbags at the top. Stop if the axis names no longer fit the data
+pca <- prcomp(mix_x); pca_sign <- c(-sign(pca$rotation["Engine", 1]), sign(pca$rotation["Airbags", 2])); pca_xy <- sweep(pca$x[, 1:2], 2, pca_sign, "*")
+pca_share <- summary(pca)$importance["Proportion of Variance", 1:2]; pca_cor <- cor(pca_xy, mix_x^2)
+stopifnot(names(which.min(pca_cor[1, ])) == "Engine", names(which.max(pca_cor[1, ])) == "Airbags", names(which.max(pca_cor[2, ])) == "Airbags",
+          setequal(names(sort(pca_cor[2, ])[1:2]), c("Driver-assist sensors", "Electrical system")))
+cl_points <- as_tibble(pca_xy) %>% mutate(car = nice_car(mix$car), Group = factor(paste0(km$cluster, ": ", stand_out[km$cluster])))
 ```
 
 ```{r model-select, include=FALSE}
@@ -884,13 +889,15 @@ Row {data-height=500}
 
 ```{r eda-clusters}
 plot_ly(cl_points, x = ~PC1, y = ~PC2, color = ~Group, colors = GROUPS[seq_along(levels(cl_points$Group))], symbol = ~Group, symbols = SYMBOLS[seq_along(levels(cl_points$Group))], text = ~car, type = "scatter", mode = "markers",
-        marker = list(size = 7, opacity = 0.65), hovertemplate = "%{text}<extra></extra>") %>% styled("Component 1", "Component 2") %>% layout(legend = list(y = -0.28), margin = list(b = 70))
+        marker = list(size = 7, opacity = 0.65), hovertemplate = "%{text}<extra></extra>") %>% styled("← more engine  |  more airbags →", "← more electronics  |  more airbags →") %>% layout(legend = list(y = -0.28), margin = list(b = 70))
 ```
 
 ### What it shows {data-width=360}
 
 * Each dot is a car with at least 50 reports, grouped by which parts owners complain about (k-means, `r cl_k` groups). Hover to see its name.
 * Groups are named after the part that stands out most.
+* **Position:** cars close together have a similar mix of reports. Engine-heavy cars sit on the left, airbag-heavy cars at the top right. Lower cars have more electronics reports (electrical system and driver-assist sensors).
+* The axes are two summary scores (PCA). They show `r pct(sum(pca_share), 0)` of the differences between cars, so dots that look close can still differ.
 * The groups `r if (max(cl_sil) < 0.25) "overlap a lot" else if (max(cl_sil) < 0.5) "partly overlap" else "are clearly separate"` (silhouette `r f(max(cl_sil))`, where 1 is clearly separate).
 
 Row {data-height=580}
