@@ -121,7 +121,7 @@ What worked for a small data project:
 * MotherDuck. *Using MotherDuck at MotherDuck: Loading Data from Postgres with DuckDB*. <https://motherduck.com/blog/pg%20to%20motherduck%20at%20motherduck/>
 * MotherDuck. *R*. <https://motherduck.com/docs/integrations/language-apis-and-drivers/r/>
 
-### Methods (primary)
+### Methods
 
 * Rao, J. N. K., & Scott, A. J. (1984). On chi-squared tests for multiway contingency tables with cell proportions estimated from survey data. *Annals of Statistics, 12*(1), 46–60. <https://doi.org/10.1214/aos/1176346391>
 * Liang, K.-Y., & Zeger, S. L. (1986). Longitudinal data analysis using generalized linear models. *Biometrika, 73*(1), 13–22. <https://doi.org/10.1093/biomet/73.1.13>
@@ -132,7 +132,7 @@ What worked for a small data project:
 * Saito, T., & Rehmsmeier, M. (2015). The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets. *PLOS ONE*. <https://doi.org/10.1371/journal.pone.0118432>
 * DeLong, E. R., DeLong, D. M., & Clarke-Pearson, D. L. (1988). Comparing the areas under two or more correlated ROC curves. *Biometrics*, 44(3), 837–845. <https://doi.org/10.2307/2531595>
 
-### Guides (secondary and tertiary)
+### Other
 
 * Schiettekatte, N., Brandl, S., & Casey, J. (2022). *fishualize: Color palettes based on fish species*. R package version 0.2.3. <https://doi.org/10.32614/CRAN.package.fishualize>
 * Plotly. *Example apps*, used as the visual model for the dashboard. <https://plotly.com/examples/>
@@ -141,7 +141,7 @@ What worked for a small data project:
 
 ### AI assistance
 
-* Anthropic. *Claude Code* (agentic coding tool), with Claude Opus 5.6. Used for the pipeline, tests, SQL, Dives, R models, dashboard, and this README, directed and reviewed by Bhargav Ashok. Commits made with it carry a `Co-Authored-By: Claude` line. <https://code.claude.com/docs>
+* Anthropic. *Claude Code* (agentic coding tool), with Claude Opus 5.6. Used for the Motherduck pipeline (via agent recipe documentation found here: [motherduck cookbook](https://github.com/motherduckdb/motherduck-cookbook) and here [Motherduck agent skills](https://github.com/motherduckdb/agent-skills)), tests, SQL in Motherduck, Motherduck Dashboard Dives, R dashboard, general ML modelling feedback (types of models, considered anomoly detection with isolation forests, but did not pan out well even wth directed feature engineering suggestions and metrics) and this README, directed and reviewed by me (Bhargav Ashok). Commits made with it carry a `Co-Authored-By: Claude` line. <https://code.claude.com/docs>
 * Anthropic. *Claude Opus 5.5*. Used with a Python script to create the synthetic purchasing data.
 * Vincent, J. *Superpowers* (skills for coding agents). <https://github.com/obra/superpowers>
 * MotherDuck. *MCP server*, which connects the agent to the data. <https://motherduck.com/docs/sql-reference/mcp/>
