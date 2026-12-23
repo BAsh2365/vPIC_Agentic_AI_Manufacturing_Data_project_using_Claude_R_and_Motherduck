@@ -2,7 +2,7 @@
 
 Joining large datasets from different sources into one platform, with an AI coding agent, and turning them into a dashboard.
 
-The project copies the US government's vehicle database (vPIC, 11 million rows) and a synthetic ERP purchasing system (727,000 rows) into [MotherDuck](https://motherduck.com/). It cleans them in bronze, silver and gold layers, then uses R to predict which car parts owners will report as failing. [Claude Code](https://code.claude.com/docs) wrote most of the code, working from plans, tests and rules set by the project owner.
+The project copies the US government's vehicle database (vPIC, 11 million rows) and a synthetic ERP purchasing system (727,000 rows) into [MotherDuck](https://motherduck.com/). It cleans them in bronze, silver and gold layers, then uses R to predict which car parts owners will report as failing and what kind of parts fail (Tuned logistic regression model). [Claude Code](https://code.claude.com/docs) wrote most of the code, working from plans, tests and rules set by me.
 
 ![Architecture: vPIC in PostgreSQL and synthetic finance CSVs are loaded by Claude Code, Python and MotherDuck, then feed the medallion layers and Dives, and finally an R flexdashboard](docs/architecture.webp)
 
@@ -81,31 +81,6 @@ What worked for a small data project:
 3. Build one layer at a time, and review it before starting the next.
 4. Question good results. Rejected deliveries in the synthetic data turned out to be random, so the project switched to predicting real complaints.
 
-## Run it yourself
-
-You need Python 3.10 or later, R, a MotherDuck account, and PostgreSQL with vPIC restored in it. Commands are for PowerShell, from the repo folder. Set `MOTHERDUCK_TOKEN` as an environment variable first, and never save it in a file here.
-
-```powershell
-pip install -r requirements-dev.txt
-python -m pytest tests
-
-# 1. Bronze: load the CSVs with a Flight
-python flights/finance_csv_bronze/deploy_flight.py --name finance_csv_bronze --csv-base-url https://raw.githubusercontent.com/BAsh2365/vPIC_Agentic_ML_project/main/data/finance_csv --run
-
-# 2. vPIC: create the read-only role with create_readonly_role.sql, then copy and check the tables
-powershell -ExecutionPolicy Bypass -File flights/postgres_mirror/run_mirror.ps1
-python flights/postgres_mirror/verify_mirror.py
-
-# 3. Silver and gold
-python silver/build_silver.py
-python gold/build_gold.py
-
-# 4. Dashboard data
-python dashboard/fetch_nhtsa.py
-python dashboard/export_motherduck.py
-```
-
-The dashboard's data files are already in the repo, so you can also skip straight to knitting `dashboard/Supplier_Anomaly_Dashboard.Rmd` in RStudio. It takes about 4 minutes. The R packages are listed under [Sources](#sources).
 
 ## Project structure
 
@@ -166,7 +141,7 @@ The dashboard's data files are already in the repo, so you can also skip straigh
 
 ### AI assistance
 
-* Anthropic. *Claude Code* (agentic coding tool), with Claude Opus 5.6. Used for the pipeline, tests, SQL, Dives, R models, dashboard and this README, directed and reviewed by Bhargav Ashok. Commits made with it carry a `Co-Authored-By: Claude` line. <https://code.claude.com/docs>
+* Anthropic. *Claude Code* (agentic coding tool), with Claude Opus 5.6. Used for the pipeline, tests, SQL, Dives, R models, dashboard, and this README, directed and reviewed by Bhargav Ashok. Commits made with it carry a `Co-Authored-By: Claude` line. <https://code.claude.com/docs>
 * Anthropic. *Claude Opus 5.5*. Used with a Python script to create the synthetic purchasing data.
 * Vincent, J. *Superpowers* (skills for coding agents). <https://github.com/obra/superpowers>
 * MotherDuck. *MCP server*, which connects the agent to the data. <https://motherduck.com/docs/sql-reference/mcp/>
