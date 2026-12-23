@@ -897,11 +897,16 @@ tribble(~Metric, ~Formula, ~`What it tells you`, ~`No skill`,
   "LR+ and LR−", "Recall / (1 − Specificity) and (1 − Recall) / Specificity", "How many times a flag raises, or no flag lowers, the odds of failure.", "1.00",
   "Design effect", "variance with whole car models ÷ variance with rows", "How far related rows inflate a likelihood ratio. The corrected LR is divided by it.", "1.00",
   "Penalty (lambda)", "− log-likelihood / n + lambda · size of the coefficients", "Shrinks weak coefficients toward zero. Features are scaled first, so all are treated alike.", "—",
-  "BIC", "deviance + (number of parameters) · ln(n)", "Fit with a penalty for every extra feature. Lower is better.", "—"
+  "BIC", "deviance + (number of parameters) · ln(n)", "Fit with a penalty for every extra feature. Lower is better.", "—",
+  "Propensity score", "P(problem group | past reports, age, brand, year)", "How likely a car was to have last year’s problems. Weighting each car by 1 / score makes the groups more alike. Used on the Can We Say Why? page.", "—",
+  "Balance gap", "largest difference between group averages / standard deviation", "Whether the weighting worked. Below 0.1 is usually called balanced; 0 means the groups match.", "—",
+  "Seriousness", "complaints with a crash or fire / all complaints", "How serious a type of part is, using complaints that name only that part.", "—"
 ) %>% nice_kbl() %>% column_spec(1, bold = TRUE, width = "13em")
 ```
 
 > PR AUC has no fixed pass mark. It must be compared with the no-skill value, which is the share of failures (Saito & Rehmsmeier, 2015).
+
+> A propensity score only corrects for what we measured (Rosenbaum & Rubin, 1983). We have no sales numbers, so it can't correct for how popular a car is.
 
 Will a Part Fail? {data-navmenu="Results"}
 =====================================================================
@@ -1236,7 +1241,7 @@ plot_ly(serious, x = ~share, y = ~fct_inorder(part), type = "bar", orientation =
 
 ### What it shows {data-width=360}
 
-* Complaints up to 2023 that name only this part. Crashes and fires are one way to measure seriousness, not the only one.
+* **Serious means a crash or fire.** The bars use complaints up to 2023 that name only this part.
 * **Do serious parts matter more?** We predicted 2025 reports from the part's own history, then added the car's other problems:
 
 | Added | PR AUC |
