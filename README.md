@@ -131,8 +131,8 @@ What worked for a small data project:
 ├── gold/                        Analysis tables (SQL) and build script
 ├── dives/                       Four MotherDuck Dives: vPIC, bronze, silver, gold
 ├── dashboard/
-│   ├── Supplier_Anomaly_Dashboard.Rmd    Models, plots and text
-│   ├── Supplier_Anomaly_Dashboard.html   The finished dashboard
+│   ├── Part_failures_Dashboard.Rmd     Models, plots and text
+│   ├── Part_Failures_Dashboard.html    The finished dashboard
 │   ├── fetch_nhtsa.py           Downloads complaints and recalls
 │   ├── export_motherduck.py     Copies MotherDuck tables for R
 │   ├── sql/                     The queries it runs
