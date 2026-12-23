@@ -57,6 +57,165 @@ The synthetic data joins to vPIC through real manufacturer, make, model and coun
 
 `vpic_mirror` is a separate MotherDuck database with the 97 vPIC tables, unchanged. Silver uses it to check IDs, and the dashboard uses it for engine size, body type and other vehicle details.
 
+## Data model
+
+The model is shown in three steps, from the design down to the real tables, as [Qlik's guide](https://www.qlik.com/us/data-modeling) describes. The analysis layer is drawn as a star schema, following [Microsoft's guide](https://learn.microsoft.com/en-us/power-bi/guidance/star-schema): a **fact table** holds events and numbers, and **dimension tables** describe who, what and where.
+
+### 1. The design
+
+![Data model design: NHTSA vPIC tables, planned manufacturing tables, and synthetic purchasing and finance tables, with arrows from child to parent](docs/data-model.png)
+
+This was the plan. What was built is smaller:
+
+| Part of the design | Built? |
+|---|---|
+| vPIC tables (white) | Yes, all 97 copied to MotherDuck |
+| Manufacturing tables (blue) | No. Parts are a text category on each order line, and a plant is a vPIC manufacturer |
+| Finance tables (orange) | Mostly, with plural names such as `suppliers`. `supplier_part` and `invoice_line` were not built |
+| Two servers | No. Everything is in MotherDuck |
+
+### 2. The star schema (gold)
+
+One row in the fact table is **one goods receipt**: one delivery of one order line.
+
+```mermaid
+erDiagram
+    SUPPLIER ||--o{ RECEIPTS : "supplier_id"
+    PLANT ||--o{ RECEIPTS : "plant_id"
+    MAKE ||--o{ RECEIPTS : "make_id"
+    MODEL |o--o{ RECEIPTS : "model_id"
+    COST_CENTER ||--o{ RECEIPTS : "cost_center_id"
+    CURRENCY ||--o{ RECEIPTS : "currency"
+    RECEIPTS {
+        varchar receipt_id PK
+        varchar supplier_id FK
+        int plant_id FK
+        int make_id FK
+        int model_id FK
+        varchar cost_center_id FK
+        varchar currency FK
+        date order_date
+        date received_date
+        int qty_received
+        int qty_rejected
+        double received_value_usd
+        double rejected_cost_usd
+    }
+    SUPPLIER {
+        varchar supplier_id PK
+        varchar supplier_name
+        varchar country_name
+        varchar payment_terms
+    }
+    PLANT {
+        int id PK
+        varchar name
+    }
+    MAKE {
+        int id PK
+        varchar name
+    }
+    MODEL {
+        int id PK
+        varchar name
+    }
+    COST_CENTER {
+        varchar cost_center_id PK
+        varchar department
+        int plant_country_id
+    }
+    CURRENCY {
+        varchar currency PK
+        double usd_per_unit
+    }
+```
+
+How to read it: `||` means exactly one, `|o` means zero or one, and `o{` means zero or many. So one supplier has many receipts.
+
+**This is the logical view.** In MotherDuck, `gold.receipts` is one wide table: the supplier, plant, make and model names are already joined in. The dimensions come from these tables:
+
+| Dimension | Table | Key |
+|---|---|---|
+| Supplier | `silver.suppliers` | `supplier_id` |
+| Plant | `vpic.manufacturer` | `id` |
+| Make | `vpic.make` | `id` |
+| Model | `vpic.model` | `id` |
+| Cost center | `silver.cost_centers` | `cost_center_id` |
+| Currency | `gold.fx_rates` | `currency` |
+
+There is no separate date table. Order, requested and received dates are columns in the fact table.
+
+### 3. The tables
+
+PK = primary key, the column that identifies a row. FK = foreign key, a column that points to another table's key.
+
+**Gold: ready for analysis (synthetic)**
+
+| Table | Rows | One row is | PK | FK |
+|---|---|---|---|---|
+| `receipts` | 111,560 | A delivery | `receipt_id` | See the star schema, plus `po_line_id` and `po_number` |
+| `ml_receipts` | 109,948 | A delivery with a known order date, ready for modeling | `receipt_id` | `receipt_id` → `receipts` |
+| `failure_rates` | 3,251 | A supplier, make, model, plant or part category | `level`, `id` | `id`, depending on `level` |
+| `plant_budget` | 3,597 | A plant and part category | `plant_id`, `part_category` | `plant_id` → `vpic.manufacturer` |
+| `supplier_options` | 18,738 | A part category and supplier | `part_category`, `supplier_id` | `supplier_id` → `suppliers` |
+| `fx_rates` | 17 | A currency's rate to US dollars | `currency` | None |
+| `settings` | 1 | The thresholds and dates gold uses | None | None |
+
+**Silver: cleaned purchasing data (synthetic)**
+
+| Table | Rows | One row is | PK | FK |
+|---|---|---|---|---|
+| `suppliers` | 812 | A supplier. 12 duplicates are marked | `supplier_id` | `country_id` → `vpic.country` |
+| `cost_centers` | 464 | A department at a plant | `cost_center_id` | `manufacturer_id` → `vpic.manufacturer`, `plant_country_id` → `vpic.country` |
+| `purchase_orders` | 40,000 | An order | `po_number` | `supplier_id`, `cost_center_id`, `manufacturer_id` → `vpic.manufacturer`, `make_id` → `vpic.make` |
+| `po_lines` | 141,156 | A line on an order | `po_line_id` | `po_number`, `model_id` → `vpic.model` |
+| `goods_receipts` | 111,560 | A delivery | `receipt_id` | `po_line_id` |
+| `invoices` | 30,953 | A supplier's bill | `invoice_id` | `po_number`, `supplier_id` |
+| `payments` | 21,514 | A payment | `payment_id` | `invoice_id`, `supplier_id` |
+| `gl_entries` | 345,751 | A ledger posting | `gl_entry_id` | `cost_center_id`, `manufacturer_id` → `vpic.manufacturer`, `source_id` → a receipt, invoice or payment, depending on `source_type` |
+
+Silver also has `cleaning_log` (every change made) and `quality_score` (how many known errors were found). Bronze has the same eight tables as raw text, plus the generator's error log.
+
+**vPIC: vehicle reference data (real)**
+
+These are the tables the project reads, plus `vinschema`, which links two of them. The PK is `id` in each.
+
+| Table | Rows | One row is | FK |
+|---|---|---|---|
+| `manufacturer` | 23,286 | A company that builds vehicles | None |
+| `make` | 12,469 | A brand | None |
+| `model` | 32,645 | A model | None |
+| `make_model` | 32,645 | A link between a brand and a model | `makeid`, `modelid` |
+| `wmi` | 13,074 | A maker code from the start of a VIN | `manufacturerid`, `vehicletypeid`, `countryid` (sometimes empty), `makeid` (mostly empty) |
+| `vinschema` | 25,447 | A set of rules for reading a VIN | None |
+| `wmi_vinschema` | 41,959 | The rules a maker code uses, and in which years | `wmiid`, `vinschemaid` |
+| `pattern` | 1,690,007 | One vehicle detail, such as engine size | `vinschemaid`, `elementid` |
+| `element` | 161 | The name of a kind of detail | None |
+| `country`, `vehicletype`, `bodystyle`, `fueltype` | 199, 9, 71, 14 | A lookup value | None |
+
+`pattern.attributeid` holds either a value or the ID of a row in another table, depending on the element.
+
+**Dashboard files (parquet)**
+
+| File | Real? | Rows | One row is | PK |
+|---|---|---|---|---|
+| `nhtsa_complaints` | Yes | 397,576 | A complaint listed under one car | `odi_number`, `make`, `model`, `model_year` |
+| `nhtsa_recalls` | Yes | 6,141 | A recall listed under one car | `campaign`, `make`, `model`, `model_year` |
+| `vpic_specs` | Yes | 3,572 | A car's body, engine and plant details | `make`, `model`, `model_year` |
+| `part_reject_rates` | **No** | 3,443 | A make and part category | `make`, `part_category` |
+| `suppliers` | **No** | 800 | A supplier's reject rate | None. The ID was left out, and names repeat |
+
+Complaints, recalls and `vpic_specs` join on `make`, `model` and `model_year`. The complaint file has 311,592 different complaints, because one complaint can be listed under several versions of a car. `receipts.parquet` is a copy of `gold.receipts`.
+
+### How the keys were checked
+
+MotherDuck has no primary or foreign keys declared for these tables, so nothing enforces them. They were checked with queries instead:
+
+- Every PK above is unique, with no missing values.
+- Every link inside silver and gold finds its match, except where the key is empty: 447 invoices have no order number and 3,482 ledger postings have no cost center. Also, 28 cost centers have no plant country.
+- Some bad IDs stay in silver on purpose and are marked as invalid: 276 orders have an unknown manufacturer and 715 order lines have an unknown model. Another 814 orders have no make.
+- Gold repairs these from related tables. Only one receipt still has no model.
+
 ## The dashboard
 
 **Question:** will owners report this type of part failing on this car in the next 12 months?
@@ -160,7 +319,7 @@ The code and the statistics were each reviewed by a separate Claude agent that s
 │   └── data/                    Parquet files the dashboard reads
 ├── tests/                       Automated tests and expected row counts
 ├── .claude/skills/vpic-project/ Setup, data science rules and review standards for agents
-└── docs/                        Architecture diagrams, screenshot, the plan and the reviews
+└── docs/                        Architecture and data model diagrams, screenshot, the plan and the reviews
 ```
 
 ## Sources
@@ -169,6 +328,11 @@ The code and the statistics were each reviewed by a separate Claude agent that s
 
 * NHTSA. *Complaints and recalls API*. <https://api.nhtsa.gov/complaints/complaintsByVehicle?make=honda&model=accord&modelYear=2016>
 * NHTSA. *Product Information Catalog and Vehicle Listing (vPIC)*. <https://vpic.nhtsa.dot.gov/>
+
+### Data modeling
+
+* Microsoft. *Understand star schema and the importance for Power BI*. Microsoft Learn. <https://learn.microsoft.com/en-us/power-bi/guidance/star-schema>
+* Qlik. *What is data modeling?* <https://www.qlik.com/us/data-modeling>
 
 ### DuckDB and MotherDuck (official documentation)
 
