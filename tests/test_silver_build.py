@@ -1,12 +1,10 @@
 """Build silver from the real CSVs in a local database and check it against the known truth."""
 from decimal import Decimal
 
-import duckdb
 import pytest
 
-from bronze_loader import FINANCE_TABLES, load_bronze
 from build_silver import DB, build
-from truth import ROOT, replay, vpic_rows
+from truth import replay
 
 S = f'"{DB}".silver'
 B = f'"{DB}".bronze'
@@ -15,21 +13,6 @@ B = f'"{DB}".bronze'
 @pytest.fixture(scope="module")
 def truth(tmp_path_factory):
     return replay(tmp_path_factory.mktemp("replay"))
-
-
-@pytest.fixture(scope="module")
-def db():
-    c = duckdb.connect()
-    c.execute(f"ATTACH ':memory:' AS \"{DB}\"")
-    c.execute("ATTACH ':memory:' AS vpic_mirror")
-    c.execute("CREATE SCHEMA vpic_mirror.vpic")
-    for table, rows in vpic_rows().items():
-        c.execute(f"CREATE TABLE vpic_mirror.vpic.{table} (id INTEGER, name VARCHAR)")
-        c.execute(f"INSERT INTO vpic_mirror.vpic.{table} SELECT unnest(?), unnest(?)", [[r[0] for r in rows], [r[1] for r in rows]])
-    load_bronze(c, DB, str(ROOT / "data" / "finance_csv"), list(FINANCE_TABLES), "test")
-    build(c)
-    yield c
-    c.close()
 
 
 def one(db, sql):

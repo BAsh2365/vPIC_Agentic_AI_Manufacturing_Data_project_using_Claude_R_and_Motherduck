@@ -15,17 +15,18 @@ DB = "vPIC_finance_data_synthetic"
 SQL = Path(__file__).resolve().parent / "sql"
 
 
-def run_file(con, name: str) -> None:
+def run_file(con, name: str, folder: Path = SQL) -> None:
     con.execute(f'USE "{DB}"')
-    con.execute((SQL / name).read_text(encoding="utf-8"))
+    con.execute((folder / name).read_text(encoding="utf-8"))
 
 
-def build(con) -> None:
+def build(con, folder: Path = SQL) -> None:
+    """Run every .sql file of a folder in one transaction."""
     con.execute("BEGIN")
     try:
-        for path in sorted(SQL.glob("*.sql")):
+        for path in sorted(folder.glob("*.sql")):
             try:
-                run_file(con, path.name)
+                run_file(con, path.name, folder)
             except duckdb.Error as exc:
                 raise RuntimeError(f"{path.name}: {exc}") from exc
         con.execute("COMMIT")
