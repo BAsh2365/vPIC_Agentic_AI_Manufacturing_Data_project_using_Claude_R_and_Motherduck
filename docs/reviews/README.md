@@ -28,7 +28,7 @@ The main model's test scores did not change.
 | C5 Check counted old log rows | Fixed, with a test |
 | C6 Download cache | Fixed for interruptions. Refreshing is now explained in the script. |
 | C7 Versions and CI | Partly: pytest is pinned. No R lock file or CI. |
-| C8 No run instructions | Fixed in the main README |
+| C8 No run instructions | Fixed: they are in the [project skill file](../../.claude/skills/vpic-project/SKILL.md) |
 | C9 Typed-in verdicts | Partly: the ANOVA and treated vs. control verdicts are computed. Some other text is still typed. |
 | C10 No tests for the dashboard | Open |
 | T1 Names in HTML, T2 token name, T3 test paths | Fixed |
