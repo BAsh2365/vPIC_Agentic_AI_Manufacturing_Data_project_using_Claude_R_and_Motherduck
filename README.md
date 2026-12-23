@@ -63,10 +63,6 @@ The model is shown in three steps, from the design down to the real tables, as [
 
 ### 1. The design
 
-![Data model design: NHTSA vPIC tables, planned manufacturing tables, and synthetic purchasing and finance tables, with arrows from child to parent](docs/data-model.png)
-
-This was the plan. What was built is smaller:
-
 | Part of the design | Built? |
 |---|---|
 | vPIC tables (white) | Yes, all 97 copied to MotherDuck |
