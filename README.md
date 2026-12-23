@@ -63,6 +63,40 @@ To view it, download the RMD file and HTML dashboard from /dashboard.
 - A complaint is not a confirmed defect, and popular cars collect more complaints. This is not a ranking of car quality.
 - The purchasing data is synthetic, so its supplier results say nothing about real companies.
 
+## Dashboard screenshots
+
+### Overview
+
+![Overview page with the main results and key findings](docs/screenshots/overview.png)
+
+### Data sources and features
+
+![Data page listing the sources, cleaning steps and model features](docs/screenshots/data.png)
+
+### Failure chance by car age, and cars with similar problems
+
+![Line chart of failure chance by car age and a scatter plot of car clusters](docs/screenshots/age-and-clusters.png)
+
+### Which parts fail, year by year
+
+![Heatmap of the share of reports by part type and year](docs/screenshots/parts-by-year.png)
+
+### Failures by body type
+
+![Bar chart of failures by part and body type](docs/screenshots/body-type.png)
+
+### Will a part fail? Model results
+
+![Scorecard of four models and tests of whether the improvement is real](docs/screenshots/model-results.png)
+
+### Precision-recall and ROC curves
+
+![Precision-recall and ROC curves, with ROC AUC by model and by part](docs/screenshots/pr-and-roc-curves.png)
+
+### Which parts fail? Predicted vs. actual, and the watchlist
+
+![Predicted and actual failure rates by part, with the most at-risk cars](docs/screenshots/which-parts-fail.png)
+
 ## How Claude Code was used
 
 | Practice | In this project |
@@ -104,7 +138,7 @@ What worked for a small data project:
 │   ├── sql/                     The queries it runs
 │   └── data/                    Parquet files the dashboard reads
 ├── tests/                       Automated tests and expected row counts
-└── docs/                        Architecture diagram and the plan
+└── docs/                        Architecture diagram, screenshots and the plan
 ```
 
 ## Sources
