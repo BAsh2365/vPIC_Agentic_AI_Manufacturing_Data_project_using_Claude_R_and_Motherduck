@@ -132,10 +132,10 @@ Raw counts broke the ANOVA assumptions, so the test uses log counts and one rand
 
 | Practice | In this project |
 |---|---|
-| **Skills** | [Superpowers](https://github.com/obra/superpowers) for carrying out plans step by step and writing tests first, and a data visualization skill for the types of charts wanted by me |
+| **Skills** | [Superpowers](https://github.com/obra/superpowers) for carrying out plans step by step and writing tests first, and a data visualization skill for the types of charts wanted |
 | **Context** | A [written plan](docs/superpowers/plans/2026-12-22-motherduck-bronze-ingest.md) with the goal, decisions, limits, and expected row counts |
-| **Tools** | The MotherDuck MCP server, so the agent could query the data and check its own work |
-| **Guardrails** | Passwords and tokens stay out of the repo, Postgres is read through a read-only role, and the owner approves pushes |
+| **Tools** | The MotherDuck MCP server, so the agent could query the data and check its own work given test framework |
+| **Guardrails** | LLM guardrails, security measures, code review |
 | **Code checks** | 91 automated tests, row counts for every loaded table, and model scores recomputed in Python |
 | **Honesty rules** | Cite sources, challenge assumptions, never invent data (unless specified for synthetic data), and say when a result could be luck |
 
@@ -212,7 +212,7 @@ What worked for a small data project:
 
 ### AI assistance
 
-* Anthropic. *Claude Code* (agentic coding tool), with Claude Opus 5.6. Used for the Motherduck pipeline (via agent recipe documentation found here: [motherduck cookbook](https://github.com/motherduckdb/motherduck-cookbook) and here [Motherduck agent skills](https://github.com/motherduckdb/agent-skills)), tests, SQL in Motherduck, Motherduck Dashboard Dives, R dashboard, general ML modelling feedback (types of models, considered anomaly detection with isolation forests, but did not pan out well, even wth directed feature engineering suggestions and metrics) and this README, directed and reviewed by me (Bhargav Ashok). Commits made with it carry a `Co-Authored-By: Claude` line. <https://code.claude.com/docs>
+* Anthropic. *Claude Code* (agentic coding tool), with Claude Opus 5.6. Used for the Motherduck pipeline (via agent recipe documentation found here: [motherduck cookbook](https://github.com/motherduckdb/motherduck-cookbook) and here: [Motherduck agent skills](https://github.com/motherduckdb/agent-skills)), tests, SQL in Motherduck, Motherduck Dashboard Dives, R dashboard, general ML modelling feedback (types of models, considered anomaly detection with isolation forests, but did not pan out well, even wth directed feature engineering suggestions and metrics) and this README, directed and reviewed by me (Bhargav Ashok). Commits made with it carry a `Co-Authored-By: Claude` line. <https://code.claude.com/docs>
 * Anthropic. *Claude Opus 5.5*. Used with a Python script to create the synthetic purchasing data.
 * Vincent, J. *Superpowers* (skills for coding agents). <https://github.com/obra/superpowers>
 * MotherDuck. *MCP server*, which connects the agent to the data. <https://motherduck.com/docs/sql-reference/mcp/>
