@@ -56,7 +56,7 @@ Results on 31,994 car and part pairs from 2025, which the models never saw:
 
 The last three models are nearly tied, and the main model's small PR AUC lead over the other two could be luck.
 
-To view it, download [`Supplier_Anomaly_Dashboard.html`](dashboard/Supplier_Anomaly_Dashboard.html) and open it in a browser. The source is [`Supplier_Anomaly_Dashboard.Rmd`](dashboard/Supplier_Anomaly_Dashboard.Rmd).
+To view it, download the RMD file and HTML dashboard from /dashboard.
 
 **Keep in mind**
 
