@@ -59,18 +59,10 @@ The synthetic data joins to vPIC through real manufacturer, make, model and coun
 
 ## Data model
 
-The model is shown here, based on [Qlik's guide](https://www.qlik.com/us/data-modeling). The analysis layer is drawn as a star schema, following [Microsoft's guide](https://learn.microsoft.com/en-us/power-bi/guidance/star-schema): a **fact table** holds events and numbers, and **dimension tables** describe who, what, and where.
+The model is shown below with additional details, based on [Qlik's guide](https://www.qlik.com/us/data-modeling). The analysis layer is drawn as a star schema, following [Microsoft's guide](https://learn.microsoft.com/en-us/power-bi/guidance/star-schema): a **fact table** holds events and numbers, and **dimension tables** describe who, what, and where.
 
-### 1. The design
 
-| Part of the design | Built? |
-|---|---|
-| vPIC tables (white) | Yes, all 97 copied to MotherDuck |
-| Manufacturing tables (blue) | No. Parts are a text category on each order line, and a plant is a vPIC manufacturer |
-| Finance tables (orange) | Mostly, with plural names such as `suppliers`. `supplier_part` and `invoice_line` were not built |
-| Two servers | No. Everything is in MotherDuck |
-
-### 2. The star schema (gold)
+### The star schema (gold)
 
 One row in the fact table is **one goods receipt**: one delivery of one order line.
 
@@ -141,7 +133,7 @@ How to read it: `||` means exactly one, `|o` means zero or one, and `o{` means z
 
 There is no separate date table. Order, requested and received dates are columns in the fact table.
 
-### 3. The tables
+### The tables
 
 PK = primary key, the column that identifies a row. FK = foreign key, a column that points to another table's key.
 
