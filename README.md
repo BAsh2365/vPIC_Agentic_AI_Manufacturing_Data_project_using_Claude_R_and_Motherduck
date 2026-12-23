@@ -4,9 +4,26 @@ Joining large datasets from different sources into one platform, with an AI codi
 
 The project copies the US government's vehicle database (vPIC, 11 million rows) and a synthetic ERP purchasing system (727,000 rows) into [MotherDuck](https://motherduck.com/). It cleans them in bronze, silver, and gold layers, then uses R to predict which car parts owners will report as failing and what kind of parts fail (Tuned logistic regression model). [Claude Code](https://code.claude.com/docs) wrote most of the code, working from plans, tests, and rules set by me.
 
-![Architecture: vPIC in PostgreSQL and synthetic finance CSVs are loaded by Claude Code, Python and MotherDuck, then feed the medallion layers and Dives, and finally an R flexdashboard](docs/architecture.webp)
+## Architecture: phase 1 and phase 2
 
-> **Two details the diagram leaves out.** The dashboard also uses owner complaints and recalls from NHTSA's public API, which were added later as the outcome to predict. It reads the MotherDuck tables themselves. The Dives are for exploring and checking the data.
+### Phase 1: build the pipeline and dashboard
+
+![Architecture: vPIC in PostgreSQL and synthetic finance CSVs are loaded by Claude Code, Python and MotherDuck, then feed the medallion layers and Dives, and finally an R flexdashboard](docs/architecture-phase-1.webp)
+
+### Phase 2: add two independent reviewers
+
+![Phase 2 architecture: the same pipeline, plus a Sonnet 5.6 subagent that reviews the code and an Opus 5.6 subagent that reviews the dashboard and statistics](docs/architecture-phase-2.webp)
+
+| | Phase 1 | Phase 2 |
+|---|---|---|
+| **Pipeline and dashboard** | Built by Claude Code | Same design, with fixes from the reviews |
+| **Code review** | Automated tests and my own review | Subagent 1 (Claude Sonnet 5.6), following CodeRabbit's review standards |
+| **Statistics review** | Checks by the agent that wrote it, and my own review | Subagent 2 (Claude Opus 5.6), following a statistical review protocol |
+| **What it changed** | | Corrected the treated vs. control results and the H₀ conclusion. See [the reviews](docs/reviews/README.md) |
+
+Each reviewer worked on its own copy of the repo. It got its role and review rules, but no background on the project.
+
+> **Two details the diagrams leave out.** The dashboard also uses owner complaints and recalls from NHTSA's public API, which were added later as the outcome to predict. It reads the MotherDuck tables themselves. The Dives are for exploring and checking the data.
 
 ## What this project practices
 
@@ -95,39 +112,9 @@ Sales numbers and repair records would make a fair test possible.
 
 Raw counts broke the ANOVA assumptions, so the test uses log counts and one randomly chosen part per car model. That version passes the Shapiro-Wilk test (p = 0.163) and Levene's test (p = 0.079). The random choice was repeated 1,000 times: the answer never changed, but both assumption tests passed in only 58% of the draws. Welch's ANOVA and Friedman's test agree with the result. The "Exploratory Analysis" menu has the box plot, the QQ plots and a page of summary statistics.
 
-## Dashboard screenshots
-
-### Overview
+## Dashboard screenshot
 
 ![Overview page with the main results and key findings](docs/screenshots/overview.png)
-
-### Data sources and features
-
-![Data page listing the sources, cleaning steps and model features](docs/screenshots/data.png)
-
-### Failure chance by car age, and cars with similar problems
-
-![Line chart of failure chance by car age and a scatter plot of car clusters](docs/screenshots/age-and-clusters.png)
-
-### Which parts fail, year by year
-
-![Heatmap of the share of reports by part type and year](docs/screenshots/parts-by-year.png)
-
-### Failures by body type
-
-![Bar chart of failures by part and body type](docs/screenshots/body-type.png)
-
-### Will a part fail? Model results
-
-![Scorecard of four models and tests of whether the improvement is real](docs/screenshots/model-results.png)
-
-### Precision-recall and ROC curves
-
-![Precision-recall and ROC curves, with ROC AUC by model and by part](docs/screenshots/pr-and-roc-curves.png)
-
-### Which parts fail? Predicted vs. actual, and the watchlist
-
-![Predicted and actual failure rates by part, with the most at-risk cars](docs/screenshots/which-parts-fail.png)
 
 ## How Claude Code was used
 
@@ -136,6 +123,7 @@ Raw counts broke the ANOVA assumptions, so the test uses log counts and one rand
 | **Skills** | [Superpowers](https://github.com/obra/superpowers) for carrying out plans step by step and writing tests first, and a data visualization skill for the types of charts wanted |
 | **Context** | A [written plan](docs/superpowers/plans/2026-12-22-motherduck-bronze-ingest.md) with the goal, decisions, limits, and expected row counts |
 | **Tools** | The MotherDuck MCP server, so the agent could query the data and check its own work given test framework |
+| **Subagents** | Two independent reviewers: Sonnet 5.6 for the code, Opus 5.6 for the statistics. [Reports and fixes](docs/reviews/README.md) |
 | **Guardrails** | LLM guardrails, security measures, code review |
 | **Code checks** | 93 automated tests, row counts for every loaded table, and model scores recomputed in Python |
 | **Honesty rules** | Cite sources, challenge assumptions, never invent data (unless specified for synthetic data), and say when a result could be luck |
@@ -185,7 +173,7 @@ The code and the statistics were each reviewed by a separate Claude agent that s
 │   └── data/                    Parquet files the dashboard reads
 ├── tests/                       Automated tests and expected row counts
 ├── .claude/skills/vpic-project/ Setup, data science rules and review standards for agents
-└── docs/                        Architecture diagram, screenshots, the plan and the reviews
+└── docs/                        Architecture diagrams, screenshot, the plan and the reviews
 ```
 
 ## Sources
@@ -219,6 +207,22 @@ The code and the statistics were each reviewed by a separate Claude agent that s
 * Saito, T., & Rehmsmeier, M. (2015). The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets. *PLOS ONE*. <https://doi.org/10.1371/journal.pone.0118432>
 * DeLong, E. R., DeLong, D. M., & Clarke-Pearson, D. L. (1988). Comparing the areas under two or more correlated ROC curves. *Biometrics*, 44(3), 837–845. <https://doi.org/10.2307/2531595>
 
+### Used by the review subagents
+
+**Code review (Sonnet 5.6)**
+
+* CodeRabbit. *Code review overview*, for the review types and severity levels. <https://docs.coderabbit.ai/guides/code-review-overview>
+* CodeRabbit. *Skills*. <https://docs.coderabbit.ai/cli/skills>
+* CodeRabbit. *Claude Code integration*. <https://docs.coderabbit.ai/cli/claude-code-integration>
+* MotherDuck. *useDiveState* (read as a search summary). <https://motherduck.com/docs/sql-reference/motherduck-sql-reference/dives/use-dive-state/>
+
+**Statistics review (Opus 5.6)**
+
+* Lipsitch, M., Tchetgen Tchetgen, E., & Cohen, T. (2010). Negative controls: A tool for detecting confounding and bias in observational studies. *Epidemiology, 21*(3), 383–388. <https://pmc.ncbi.nlm.nih.gov/articles/PMC3053408/>
+* Austin (2011), listed under Methods. Free copy: <https://pmc.ncbi.nlm.nih.gov/articles/PMC3144483/>
+* NIST/SEMATECH. *e-Handbook of Statistical Methods*: [Randomized block designs](https://www.itl.nist.gov/div898/handbook/pri/section3/pri332.htm).
+* Wasserstein, R. L., & Lazar, N. A. (2016). The ASA statement on p-values: Context, process, and purpose. *The American Statistician, 70*(2), 129–133 (found in search, not read in full). <https://doi.org/10.1080/00031305.2016.1154108>
+
 ### Other
 
 * Schiettekatte, N., Brandl, S., & Casey, J. (2022). *fishualize: Color palettes based on fish species*. R package version 0.2.3. <https://doi.org/10.32614/CRAN.package.fishualize>
@@ -229,6 +233,9 @@ The code and the statistics were each reviewed by a separate Claude agent that s
 ### AI assistance
 
 * Anthropic. *Claude Code* (agentic coding tool), with Claude Opus 5.6. Used for the Motherduck pipeline (via agent recipe documentation found here: [motherduck cookbook](https://github.com/motherduckdb/motherduck-cookbook) and here: [Motherduck agent skills](https://github.com/motherduckdb/agent-skills)), tests, SQL in Motherduck, Motherduck Dashboard Dives, R dashboard, general ML modelling feedback (types of models, considered anomaly detection with isolation forests, but did not pan out well, even wth directed feature engineering suggestions and metrics) and this README, directed and reviewed by me (Bhargav Ashok). Commits made with it carry a `Co-Authored-By: Claude` line. <https://code.claude.com/docs>
+* Anthropic. *Claude Sonnet 5.6*, as a review subagent. It reviewed the code using CodeRabbit's published standards. The CodeRabbit tool itself was not run. [Report](docs/reviews/code_review.md)
+* Anthropic. *Claude Opus 5.6*, as a second review subagent. It reviewed the dashboard and statistics. [Report](docs/reviews/statistical_review.md)
+* CodeRabbit. *Documentation*, the standard for the code review. <https://docs.coderabbit.ai/>
 * Anthropic. *Claude Opus 5.5*. Used with a Python script to create the synthetic purchasing data.
 * Vincent, J. *Superpowers* (skills for coding agents). <https://github.com/obra/superpowers>
 * MotherDuck. *MCP server*, which connects the agent to the data. <https://motherduck.com/docs/sql-reference/mcp/>
