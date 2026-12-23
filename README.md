@@ -135,19 +135,6 @@ What worked for a small data project:
 3. Build one layer at a time, and review it before starting the next.
 4. Question good results. Rejected deliveries in the synthetic data turned out to be random and not very accurate (PR AUC under 0.1, yikes), so the project switched to predicting real complaints.
 
-
-## Run it yourself
-
-Clone the repo first. The dashboard needs the files in `dashboard/data/`, not just the Rmd.
-
-```bash
-pip install -r requirements-dev.txt
-python -m pytest tests -q
-Rscript -e 'rmarkdown::render("dashboard/Part_failures_Dashboard.Rmd")'
-```
-
-The tests and the dashboard run without a MotherDuck account. Rebuilding silver or gold in MotherDuck needs a token in `MOTHERDUCK_TOKEN`. All commands and project rules are in the [project skill](.claude/skills/vpic-project/SKILL.md), which Claude Code also reads.
-
 The code and the statistics were each reviewed by a separate Claude agent that started with no background. Their reports, and what was done about each finding, are in [docs/reviews](docs/reviews/README.md).
 
 ## Project structure
