@@ -72,7 +72,7 @@ To view it, download [`Supplier_Anomaly_Dashboard.html`](dashboard/Supplier_Anom
 | **Tools** | The MotherDuck MCP server, so the agent could query the data and check its own work |
 | **Guardrails** | Passwords and tokens stay out of the repo, Postgres is read through a read-only role, and the owner approves pushes |
 | **Code checks** | 91 automated tests, row counts for every loaded table, and model scores recomputed in Python |
-| **Honesty rules** | Cite sources, challenge assumptions, never invent data, and say when a result could be luck |
+| **Honesty rules** | Cite sources, challenge assumptions, never invent data (unless specified for synthetic data), and say when a result could be luck |
 
 What worked for a small data project:
 
