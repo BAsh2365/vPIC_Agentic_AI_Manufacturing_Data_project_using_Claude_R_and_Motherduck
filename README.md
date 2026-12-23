@@ -63,6 +63,32 @@ To view it, download the RMD file and HTML dashboard from /dashboard.
 - A complaint is not a confirmed defect, and popular cars collect more complaints. This is not a ranking of car quality.
 - The purchasing data is synthetic, so its supplier results say nothing about real companies.
 
+## Can we say why a part fails?
+
+> Does a car fail because other parts have already failed, or because one part fails? Do serious failures, such as an engine, count for more than minor ones, such as a windshield wiper? And how does that change the chance of a report?
+
+**Short answer: not with this data.** The dashboard's "Can We Say Why?" page tests this with propensity scores, which weight cars so that the groups being compared are more alike. The outcome is an engine report in the next 12 months.
+
+| Problems last year | Extra chance of an engine report | 95% range |
+|---|---|---|
+| Electrical only | +13 points | 10 to 18 |
+| Fuel system only | +8 points | 4 to 14 |
+| Electrical and fuel system | +22 points | 17 to 28 |
+| *Check:* windows or wipers only | +11 points | 7 to 16 |
+| *Check:* seats only | +19 points | 15 to 24 |
+
+Seat problems should not break an engine, yet they look at least as harmful as electrical ones. So the method is being fooled, most likely because popular cars get more reports about everything.
+
+**Serious vs. minor parts.** Complaints about the engine alone involve a crash or fire 9 times as often as complaints about windows or wipers alone (5.0% vs. 0.6%). Counting serious parts for more did not improve the predictions (PR AUC 0.778, against 0.780 when all parts count equally). Complaints only say "engine" or "tires", so details such as melted O-rings or a faulty tire pressure sensor can't be compared.
+
+**What it could have told us, had the check passed:**
+
+- One failed part is enough to raise the chance of an engine report.
+- Several failed parts add up, but don't make each other worse.
+- A garage could check the engine early after an electrical repair, and put serious parts first.
+
+Sales numbers and repair records would make a fair test possible.
+
 ## Dashboard screenshots
 
 ### Overview
@@ -160,6 +186,9 @@ What worked for a small data project:
 * Rao, J. N. K., & Scott, A. J. (1984). On chi-squared tests for multiway contingency tables with cell proportions estimated from survey data. *Annals of Statistics, 12*(1), 46–60. <https://doi.org/10.1214/aos/1176346391>
 * Liang, K.-Y., & Zeger, S. L. (1986). Longitudinal data analysis using generalized linear models. *Biometrika, 73*(1), 13–22. <https://doi.org/10.1093/biomet/73.1.13>
 * Friedman, J., Hastie, T., & Tibshirani, R. (2010). Regularization paths for generalized linear models via coordinate descent. *Journal of Statistical Software, 33*(1). <https://doi.org/10.18637/jss.v033.i01>
+* Rosenbaum, P. R., & Rubin, D. B. (1983). The central role of the propensity score in observational studies for causal effects. *Biometrika, 70*(1), 41–55. <https://doi.org/10.1093/biomet/70.1.41>
+* Lopez, M. J., & Gutman, R. (2017). Estimation of causal effects with multiple treatments: A review and new ideas. *Statistical Science, 32*(3), 432–454. <https://doi.org/10.1214/17-STS612>
+* Shi, X., Miao, W., & Tchetgen Tchetgen, E. (2020). A selective review of negative control methods in epidemiology. *Current Epidemiology Reports, 7*(4), 190–202. <https://doi.org/10.1007/s40471-020-00243-4>
 * Schwarz, G. (1978). Estimating the dimension of a model. *Annals of Statistics*, 6(2), 461–464. <https://doi.org/10.1214/aos/1176344136>
 * Wilks, S. S. (1938). The large-sample distribution of the likelihood ratio for testing composite hypotheses. *Annals of Mathematical Statistics*, 9(1), 60–62. <https://doi.org/10.1214/aoms/1177732360>
 * Breiman, L. (2001). Random forests. *Machine Learning*, 45, 5–32. <https://doi.org/10.1023/A:1010933404324>
