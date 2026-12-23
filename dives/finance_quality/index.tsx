@@ -5,6 +5,7 @@ export const REQUIRED_DATABASES = [{ type: "database", path: "md:vPIC_finance_da
 
 const DB = "vPIC_finance_data_synthetic";
 const SCHEMA = "bronze";
+const SCHEMAS = ["bronze"];
 const FIRST_TABLE = "suppliers";
 const TITLE = "Finance bronze data: contents and quality";
 const SUBTITLE = "Synthetic procure-to-pay data in vPIC_finance_data_synthetic, stored as text exactly as it arrived.";
@@ -174,7 +175,7 @@ function Extra({ theme, rules, missing }: { theme: Theme; rules: ReturnType<type
   );
 }
 
-// ---------- shared by both Dives (dives/src/kit.tsx) ----------
+// ---------- shared by all Dives (dives/src/kit.tsx) ----------
 const THEMES = {
   light: { canvas: "#f8f8f8", text: "#231f20", muted: "#6a6a6a", grid: "#e0e0e0", accent: "#0777b3", skeleton: "#e9e9e9", control: "#ffffff", selected: "#dcedf6", code: "#efefef", danger: "#bc1200" },
   dark: { canvas: "#15191e", text: "#eef1f4", muted: "#a3adb8", grid: "#2b333c", accent: "#5aa9e0", skeleton: "#252c34", control: "#1d232a", selected: "#1d3a4d", code: "#1d232a", danger: "#ff8a7a" },
@@ -197,73 +198,13 @@ const PLACEHOLDERS = "('n/a', 'na', 'null', 'none', 'nan', 'tbd', 'unknown', '-'
 // ---------- SQL builders ----------
 const COLUMNS_SQL = `SELECT schema_name, table_name, column_name, data_type
 FROM duckdb_columns()
-WHERE database_name = ${qs(DB)} AND NOT internal
+WHERE database_name = ${qs(DB)} AND schema_name IN (${SCHEMAS.map(qs).join(", ")}) AND NOT internal
 ORDER BY schema_name, table_name, column_index`;
 
 function countsSql(tables: { schema: string; table: string }[]) {
   return tables
     .map((t) => `SELECT ${qs(t.schema)} AS schema_name, ${qs(t.table)} AS table_name, count(*) AS row_count FROM ${ref(t.schema, t.table)}`)
     .join("\nUNION ALL ");
-}
-
-// One scan per table; one output row per column.
-function missingSql(cols: Col[]) {
-  const byTable = new Map<string, Col[]>();
-  cols.forEach((c) => {
-    const key = `${c.schema}.${c.table}`;
-    byTable.set(key, [...(byTable.get(key) ?? []), c]);
-  });
-  return [...byTable.values()]
-    .map((list) => {
-      const items = list.map((c) => {
-        const v = qi(c.name);
-        const text = c.type === "VARCHAR";
-        const when = (cond: string) => (text ? `count(*) FILTER (${cond})` : "0");
-        return `  {column_name: ${qs(c.name)}, rows_checked: count(*), nulls: count(*) FILTER (${v} IS NULL), blanks: ${when(`trim(${v}) = ''`)}, placeholders: ${when(`lower(trim(${v})) IN ${PLACEHOLDERS}`)}, extra_spaces: ${when(`${v} <> trim(${v}) AND trim(${v}) <> ''`)}, case_variants: ${text ? `count(DISTINCT trim(${v})) - count(DISTINCT lower(trim(${v})))` : "0"}}`;
-      });
-      return `SELECT ${qs(list[0].table)} AS table_name, unnest([\n${items.join(",\n")}\n], recursive := true)\nFROM ${ref(list[0].schema, list[0].table)}`;
-    })
-    .join("\nUNION ALL\n");
-}
-
-type Rule = { table: string; column: string; check: string; bad: string; log?: string };
-function rulesSql(rules: Rule[]) {
-  return rules
-    .map((r, i) => `SELECT ${i} AS ord, ${qs(r.table)} AS table_name, ${qs(r.column)} AS column_name, ${qs(r.check)} AS check_name, count(*) FILTER (${r.bad}) AS n, count(*) AS rows_checked, min(${qi(r.column)}::VARCHAR) FILTER (${r.bad}) AS example FROM ${ref(SCHEMA, r.table)}`)
-    .join("\nUNION ALL ") + "\nORDER BY ord";
-}
-
-type KeyRule = { table: string; cols: string[] };
-type FkRule = { table: string; column: string; parent: string; parentColumn: string; expr?: string; where?: string };
-function keysSql(keys: KeyRule[], fks: FkRule[]) {
-  const dup = keys.map((k) => {
-    const list = k.cols.map(qi).join(", ");
-    const key = k.cols.length > 1 ? `(${list})` : list;
-    return `SELECT 'Duplicate key' AS kind, ${qs(`${k.table} (${k.cols.join(", ")})`)} AS item, count(${key}) - count(DISTINCT ${key}) AS n, count(*) AS rows_checked, NULL AS example FROM ${ref(SCHEMA, k.table)}`;
-  });
-  const orphan = fks.map((f) => {
-    const v = f.expr ?? qi(f.column);
-    const bad = `${v} IS NOT NULL AND ${v} NOT IN (SELECT ${qi(f.parentColumn)} FROM ${f.parent} WHERE ${qi(f.parentColumn)} IS NOT NULL)`;
-    const label = `${f.table}.${f.column} not in ${f.parent.replace(/"/g, "").split(".").slice(-1)[0]}`;
-    return `SELECT 'Orphaned ID' AS kind, ${qs(label)} AS item, count(*) FILTER (${bad}) AS n, count(*) AS rows_checked, min(${qi(f.column)}::VARCHAR) FILTER (${bad}) AS example FROM ${ref(SCHEMA, f.table)}${f.where ? ` WHERE ${f.where}` : ""}`;
-  });
-  return `SELECT * FROM (\n${[...dup, ...orphan].join("\nUNION ALL ")}\n) ORDER BY n DESC, kind, item`;
-}
-
-function valuesCte(cols: [string, string][]) {
-  return cols.map(([t, c]) => `SELECT ${qs(`${t}.${c}`)} AS col, ${qi(c)} AS v, count(*) AS n FROM ${ref(SCHEMA, t)} WHERE trim(${qi(c)}) <> '' GROUP BY ALL`).join("\n  UNION ALL ");
-}
-function caseSql(cols: [string, string][]) {
-  return `WITH vals AS (
-  ${valuesCte(cols)}
-)
-SELECT col, arg_max(v, n) AS most_common, count(*) AS spellings, sum(n) - max(n) AS rows_affected,
-  array_to_string((list('[' || v || '] ' || n ORDER BY n DESC))[1:6], '   ') AS examples
-FROM vals
-GROUP BY col, lower(trim(v))
-HAVING count(*) > 1
-ORDER BY rows_affected DESC, col, most_common
-LIMIT 200`;
 }
 
 // ---------- UI pieces ----------
@@ -410,6 +351,67 @@ function TableBrowser({ theme, cols, counts }: { theme: Theme; cols: Col[]; coun
       </Section>
     </>
   );
+}
+
+// ---------- the page of the two bronze and vPIC Dives (dives/src/quality.tsx) ----------
+// One scan per table; one output row per column.
+function missingSql(cols: Col[]) {
+  const byTable = new Map<string, Col[]>();
+  cols.forEach((c) => {
+    const key = `${c.schema}.${c.table}`;
+    byTable.set(key, [...(byTable.get(key) ?? []), c]);
+  });
+  return [...byTable.values()]
+    .map((list) => {
+      const items = list.map((c) => {
+        const v = qi(c.name);
+        const text = c.type === "VARCHAR";
+        const when = (cond: string) => (text ? `count(*) FILTER (${cond})` : "0");
+        return `  {column_name: ${qs(c.name)}, rows_checked: count(*), nulls: count(*) FILTER (${v} IS NULL), blanks: ${when(`trim(${v}) = ''`)}, placeholders: ${when(`lower(trim(${v})) IN ${PLACEHOLDERS}`)}, extra_spaces: ${when(`${v} <> trim(${v}) AND trim(${v}) <> ''`)}, case_variants: ${text ? `count(DISTINCT trim(${v})) - count(DISTINCT lower(trim(${v})))` : "0"}}`;
+      });
+      return `SELECT ${qs(list[0].table)} AS table_name, unnest([\n${items.join(",\n")}\n], recursive := true)\nFROM ${ref(list[0].schema, list[0].table)}`;
+    })
+    .join("\nUNION ALL\n");
+}
+
+type Rule = { table: string; column: string; check: string; bad: string; log?: string };
+function rulesSql(rules: Rule[]) {
+  return rules
+    .map((r, i) => `SELECT ${i} AS ord, ${qs(r.table)} AS table_name, ${qs(r.column)} AS column_name, ${qs(r.check)} AS check_name, count(*) FILTER (${r.bad}) AS n, count(*) AS rows_checked, min(${qi(r.column)}::VARCHAR) FILTER (${r.bad}) AS example FROM ${ref(SCHEMA, r.table)}`)
+    .join("\nUNION ALL ") + "\nORDER BY ord";
+}
+
+type KeyRule = { table: string; cols: string[] };
+type FkRule = { table: string; column: string; parent: string; parentColumn: string; expr?: string; where?: string };
+function keysSql(keys: KeyRule[], fks: FkRule[]) {
+  const dup = keys.map((k) => {
+    const list = k.cols.map(qi).join(", ");
+    const key = k.cols.length > 1 ? `(${list})` : list;
+    return `SELECT 'Duplicate key' AS kind, ${qs(`${k.table} (${k.cols.join(", ")})`)} AS item, count(${key}) - count(DISTINCT ${key}) AS n, count(*) AS rows_checked, NULL AS example FROM ${ref(SCHEMA, k.table)}`;
+  });
+  const orphan = fks.map((f) => {
+    const v = f.expr ?? qi(f.column);
+    const bad = `${v} IS NOT NULL AND ${v} NOT IN (SELECT ${qi(f.parentColumn)} FROM ${f.parent} WHERE ${qi(f.parentColumn)} IS NOT NULL)`;
+    const label = `${f.table}.${f.column} not in ${f.parent.replace(/"/g, "").split(".").slice(-1)[0]}`;
+    return `SELECT 'Orphaned ID' AS kind, ${qs(label)} AS item, count(*) FILTER (${bad}) AS n, count(*) AS rows_checked, min(${qi(f.column)}::VARCHAR) FILTER (${bad}) AS example FROM ${ref(SCHEMA, f.table)}${f.where ? ` WHERE ${f.where}` : ""}`;
+  });
+  return `SELECT * FROM (\n${[...dup, ...orphan].join("\nUNION ALL ")}\n) ORDER BY n DESC, kind, item`;
+}
+
+function valuesCte(cols: [string, string][]) {
+  return cols.map(([t, c]) => `SELECT ${qs(`${t}.${c}`)} AS col, ${qi(c)} AS v, count(*) AS n FROM ${ref(SCHEMA, t)} WHERE trim(${qi(c)}) <> '' GROUP BY ALL`).join("\n  UNION ALL ");
+}
+function caseSql(cols: [string, string][]) {
+  return `WITH vals AS (
+  ${valuesCte(cols)}
+)
+SELECT col, arg_max(v, n) AS most_common, count(*) AS spellings, sum(n) - max(n) AS rows_affected,
+  array_to_string((list('[' || v || '] ' || n ORDER BY n DESC))[1:6], '   ') AS examples
+FROM vals
+GROUP BY col, lower(trim(v))
+HAVING count(*) > 1
+ORDER BY rows_affected DESC, col, most_common
+LIMIT 200`;
 }
 
 function MissingValues({ theme, query, sql, tables }: { theme: Theme; query: ReturnType<typeof useSQLQuery>; sql: string; tables: string[] }) {

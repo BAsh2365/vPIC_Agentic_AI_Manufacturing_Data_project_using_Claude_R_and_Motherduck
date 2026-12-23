@@ -2,6 +2,7 @@ export const REQUIRED_DATABASES = [{ type: "database", path: "md:vpic_mirror", a
 
 const DB = "vpic_mirror";
 const SCHEMA = "vpic";
+const SCHEMAS = ["vpic", "main"];
 const FIRST_TABLE = "make";
 const TITLE = "vPIC mirror: contents and quality";
 const SUBTITLE = "NHTSA vehicle reference data in vpic_mirror, copied from the local Postgres database.";

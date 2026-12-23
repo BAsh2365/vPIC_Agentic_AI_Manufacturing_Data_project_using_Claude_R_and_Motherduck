@@ -2,6 +2,7 @@ export const REQUIRED_DATABASES = [{ type: "database", path: "md:vPIC_finance_da
 
 const DB = "vPIC_finance_data_synthetic";
 const SCHEMA = "bronze";
+const SCHEMAS = ["bronze"];
 const FIRST_TABLE = "suppliers";
 const TITLE = "Finance bronze data: contents and quality";
 const SUBTITLE = "Synthetic procure-to-pay data in vPIC_finance_data_synthetic, stored as text exactly as it arrived.";

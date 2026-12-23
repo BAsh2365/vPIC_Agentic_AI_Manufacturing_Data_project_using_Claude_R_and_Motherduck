@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "flights" / "finance_csv_bronze"))
 # Appended, not inserted: this folder has a flight.py of its own.
 sys.path.append(str(ROOT / "flights" / "postgres_mirror"))
+sys.path.append(str(ROOT / "silver"))
 
 DB = "vPIC_finance_data_synthetic"
 
