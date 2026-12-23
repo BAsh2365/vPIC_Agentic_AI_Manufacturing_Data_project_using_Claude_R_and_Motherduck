@@ -18,7 +18,7 @@ output:
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, comment = NA)
 
-# install.packages(c("duckdb", "isotree", "fishualize"))   # run once if these are missing
+# install.packages(c("duckdb", "fishualize"))   # run once if these are missing
 library(flexdashboard)
 library(DBI)
 library(duckdb)
@@ -29,7 +29,6 @@ library(DT)
 library(plotly)
 library(scales)
 library(ranger)                        # random forest
-library(isotree)                       # isolation forest
 library(cluster)
 library(glmnet)                        # logistic regression with penalties
 library(pROC)
@@ -389,10 +388,6 @@ rf_mtry <- rf_grid$mtry[which.max(rf_grid$pr_auc)]
 rf <- fit_rf(rf_mtry, 400)
 tree_grid <- tibble(trees = c(5, 10, 25, 50, 100, 200, 400)) %>% mutate(pr_auc = map_dbl(trees, ~ ap_f(valid$y, prob_of(rf, valid, .x))))
 score_rf <- function(d) prob_of(rf, d)
-# The model from the first version, on the new data, to show why it was replaced
-iso <- isolation.forest(as.data.frame(train[X_num]), ntrees = 300, sample_size = 256, ndim = 1, seed = SEED, nthreads = N_CORES)
-iso_test <- predict(iso, as.data.frame(test[X_num])); iso_cut <- best_cut(valid$y, predict(iso, as.data.frame(valid[X_num])))
-T_iso <- class_scores(test$y, iso_test, iso_test >= iso_cut, "Isolation forest")
 ```
 
 ```{r model-scores, include=FALSE}
@@ -1104,8 +1099,7 @@ tribble(~Question, ~Answer, ~Evidence,
   "Can we predict which parts will fail?", "Yes", paste0("PR AUC ", f(T_log$`PR AUC`), " vs. ", f(base_rate), " for no skill; ROC AUC ", f(T_log$`ROC AUC`), "; Kappa ", f(T_log$Kappa)),
   "Which types of part fail most?", paste(by_part$Part[1:3], collapse = ", "), paste0("Reported on ", pct(by_part$Actual[1], 0), ", ", pct(by_part$Actual[2], 0), " and ", pct(by_part$Actual[3], 0), " of cars in 2025"),
   "Which model works, and why?", "Penalized logistic regression", paste0("Failures repeat, and scaled report counts, car age and type of part capture that. The penalty keeps many combined features in check. PR AUC: ", f(T_log$`PR AUC`, 3), " vs. ", f(T_bic$`PR AUC`, 3), " with BIC and ", f(T_rf$`PR AUC`, 3), " for the forest"),
-  "Does vPIC help?", "It improves the fit, but barely the scores", paste0(sum(kept %in% vpic_x), " of 10 vPIC features stay after BIC, which falls by ", f(bic_without_vpic - now$bic, 0), " with them. Past reports carry most of the signal"),
-  "Why not the isolation forest?", "It looks for unusual rows, not failures", paste0("It never sees past outcomes: PR AUC ", f(T_iso$`PR AUC`), ", Kappa ", f(T_iso$Kappa))
+  "Does vPIC help?", "It improves the fit, but barely the scores", paste0(sum(kept %in% vpic_x), " of 10 vPIC features stay after BIC, which falls by ", f(bic_without_vpic - now$bic, 0), " with them. Past reports carry most of the signal")
 ) %>% nice_kbl() %>% column_spec(1:2, bold = TRUE)
 ```
 
@@ -1118,12 +1112,6 @@ tribble(~Question, ~Answer, ~Evidence,
 * **Part makers are unknown.** Complaints name the car brand, not the company that supplied the part.
 * **The gold tables are synthetic.** They give a plot and one tested feature, not evidence about real suppliers.
 * **24 brands, model years 2012 to 2022.** Results may differ for others.
-
-### What to do next
-
-* Add vehicle sales or registrations, to turn counts into failure rates.
-* Predict how many reports a part will get, not only whether it gets one.
-* Use the written complaint text to separate, for example, engine stalls from oil leaks.
 
 References
 =====================================================================
@@ -1154,18 +1142,15 @@ Row
 * Schwarz, G. (1978). Estimating the dimension of a model. *Annals of Statistics*, 6(2), 461–464. <https://doi.org/10.1214/aos/1176344136>
 * Wilks, S. S. (1938). The large-sample distribution of the likelihood ratio for testing composite hypotheses. *Annals of Mathematical Statistics*, 9(1), 60–62. <https://doi.org/10.1214/aoms/1177732360>
 * Breiman, L. (2001). Random forests. *Machine Learning*, 45, 5–32. <https://doi.org/10.1023/A:1010933404324>
-* Liu, F. T., Ting, K. M., & Zhou, Z.-H. (2008). Isolation forest. *IEEE International Conference on Data Mining*, 413–422. <https://doi.org/10.1109/ICDM.2008.17>
 * Saito, T., & Rehmsmeier, M. (2015). The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets. *PLOS ONE*. <https://doi.org/10.1371/journal.pone.0118432>
 * DeLong, E. R., DeLong, D. M., & Clarke-Pearson, D. L. (1988). Comparing the areas under two or more correlated ROC curves. *Biometrics*, 44(3), 837–845. <https://doi.org/10.2307/2531595>
 
 **Guides** (secondary and tertiary)
 
-* RDocumentation. *isolation.forest* (isotree 0.6.1-4). <https://www.rdocumentation.org/packages/isotree/versions/0.6.1-4/topics/isolation.forest>
-* Stack Overflow. *Isolation Forest algorithm in Python*. <https://stackoverflow.com/questions/30080491/isolation-forest-algorithm-in-python>
 * Schiettekatte, N., Brandl, S., & Casey, J. (2022). *fishualize: Color palettes based on fish species*. R package version 0.2.3. <https://doi.org/10.32614/CRAN.package.fishualize>
 * Plotly. *Example apps*, used as the visual model for this dashboard. <https://plotly.com/examples/>
 
-**Software:** [duckdb](https://CRAN.R-project.org/package=duckdb), [glmnet](https://CRAN.R-project.org/package=glmnet), [ranger](https://CRAN.R-project.org/package=ranger), [isotree](https://CRAN.R-project.org/package=isotree), [pROC](https://CRAN.R-project.org/package=pROC), [cluster](https://CRAN.R-project.org/package=cluster), [plotly](https://CRAN.R-project.org/package=plotly), [flexdashboard](https://CRAN.R-project.org/package=flexdashboard), [tidyverse](https://CRAN.R-project.org/package=tidyverse), [kableExtra](https://CRAN.R-project.org/package=kableExtra), [DT](https://CRAN.R-project.org/package=DT).
+**Software:** [duckdb](https://CRAN.R-project.org/package=duckdb), [glmnet](https://CRAN.R-project.org/package=glmnet), [ranger](https://CRAN.R-project.org/package=ranger), [pROC](https://CRAN.R-project.org/package=pROC), [cluster](https://CRAN.R-project.org/package=cluster), [plotly](https://CRAN.R-project.org/package=plotly), [flexdashboard](https://CRAN.R-project.org/package=flexdashboard), [tidyverse](https://CRAN.R-project.org/package=tidyverse), [kableExtra](https://CRAN.R-project.org/package=kableExtra), [DT](https://CRAN.R-project.org/package=DT).
 
 
 ```{r close, include=FALSE}
