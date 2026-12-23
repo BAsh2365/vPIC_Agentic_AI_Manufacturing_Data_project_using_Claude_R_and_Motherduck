@@ -247,7 +247,16 @@ To view it, download the RMD file and HTML dashboard from /dashboard.
 
 Seats and wipers should not break an engine, so the check rows should be zero. Taking them off leaves about 8 points for electrical problems in 2024 (95% range 0 to 17, so it could be zero) and 7 points over six years (3 to 12). Many electrical complaints also name the engine. Among cars with no engine report that year, the gap is only 5 points (0 to 10, which could also be zero).
 
-**Why it is not proof.** Nobody assigns car problems at random. SUTVA also needs every treated car to get the same treatment, and an electrical problem can be many things. We have no sales numbers either.
+**A tighter test: exactly one electrical report.** SUTVA needs one version of the treatment, and "one or more reports" mixes many. So the same test also runs with cars that had exactly one electrical report against cars with none.
+
+| Electrical reports in the year | 2024 | 95% range | 2019 to 2024 | 95% range | 2019 to 2024, minus the checks | 95% range |
+|---|---|---|---|---|---|---|
+| One or more (main test) | +13 points | 6 to 20 | +12 points | 8 to 16 | +7 points | 3 to 12 |
+| Exactly one | +7 points | -1 to 15 | +5 points | 0 to 9 | +1 point | -5 to 6 |
+
+With exactly one report we can't reject H₀ for 2024 (p = 0.14). Over six years the groups still differ (p = 0.02), but almost nothing is left after the checks. Much of the main gap comes from cars with several reports, which could be a real build-up or just popular cars. This test was added after seeing the main result, so it is shown next to it and does not replace it.
+
+**Why it is not proof.** Nobody assigns car problems at random. SUTVA also needs every treated car to get the same treatment, and an electrical problem can be many things (a battery, wiring or a sensor). The tighter test fixes the number of reports, not the kind of problem. We have no sales numbers either.
 
 **Serious vs. minor parts.** Complaints about the engine alone involve a crash or fire 9 times as often as complaints about windows or wipers alone (5.0% vs. 0.6%). Engine cases are mostly fires, while airbag cases are mostly crashes. Counting serious parts for more did not improve the predictions (PR AUC 0.778, against 0.780 when all parts count equally). Complaints only say "engine" or "tires", so details such as melted O-rings or a faulty tire pressure sensor can't be compared.
 

@@ -550,12 +550,21 @@ why_e <- bind_rows(why_main %>% transmute(part, design = paste(WHY_YEAR, "only")
                    map_dfr(WHY, ~ why_sum(filter(why_pool, part == .x)) %>% mutate(part = .x, design = paste0("2019 to ", WHY_YEAR))))
 why_row <- function(name) filter(why_e, part == name, str_detect(design, "only"))
 # Electrical problems minus the two check parts: what is left after taking off the part that popularity can explain
-why_net_f <- function(years) { s <- why_pool %>% filter(year %in% years) %>% mutate(g = case_when(part == "Electrical system" ~ "e", part %in% c("Seats", "Windows and wipers") ~ "c")) %>% filter(!is.na(g)) %>%
+why_net_f <- function(years, pool = why_pool) { s <- pool %>% filter(year %in% years) %>% mutate(g = case_when(part == "Electrical system" ~ "e", part %in% c("Seats", "Windows and wipers") ~ "c")) %>% filter(!is.na(g)) %>%
     group_by(car_model, g) %>% summarise(d = sum(diff), n = n(), .groups = "drop") %>% pivot_wider(names_from = g, values_from = c(d, n), values_fill = 0); set.seed(SEED); k <- rmultinom(2000, nrow(s), rep(1, nrow(s)))
   x <- colSums(k * s$d_e) / colSums(k * s$n_e) - colSums(k * s$d_c) / colSums(k * s$n_c)
   tibble(check = sum(s$d_c) / sum(s$n_c), effect = sum(s$d_e) / sum(s$n_e) - check, low = quantile(x, 0.025)[[1]], high = quantile(x, 0.975)[[1]]) }
 why_net <- why_net_f(2019:WHY_YEAR); why_net_1 <- why_net_f(WHY_YEAR)
 why_checks_p <- filter(why_e, part %in% WHY[3:4], !str_detect(design, "only"))$p      # does the same test also "find" something for parts that shouldn't matter?
+# Tighter treatment, closer to SUTVA 2: exactly one report in the year, against none. Cars with two or more are left out. The check parts follow the same rule.
+# Added after seeing the first results, so it is shown next to the main test and does not replace it
+why_one_m <- why_m %>% filter(part != "Fuel system") %>% transmute(year, part, m = map(d, ~ why_match(filter(.x, reports <= 1))))
+why_one_pool <- why_one_m %>% transmute(year, part, pairs = map(m, "pairs")) %>% unnest(pairs)
+why_tight <- pmap_dfr(expand_grid(only = c(TRUE, FALSE), one = c(FALSE, TRUE)), function(only, one) {
+  years <- if (only) WHY_YEAR else 2019:WHY_YEAR; pool <- if (one) why_one_pool else why_pool; n <- why_net_f(years, pool)
+  gaps <- (if (one) why_one_m else why_m) %>% filter(part == "Electrical system", year %in% years) %>% pull(m) %>% map_dbl(~ max(abs(.x$balance$After)))
+  why_sum(filter(pool, part == "Electrical system", year %in% years)) %>% mutate(only, one, gap = max(gaps), net = n$effect, net_low = n$low, net_high = n$high) })
+why_t1 <- filter(why_tight, only, one); why_t6 <- filter(why_tight, !only, one); why_one_treated <- why_one_m$m[[which(why_one_m$year == WHY_YEAR & why_one_m$part == "Electrical system")]]$n_treated
 # Many electrical complaints name the engine as well. Same test on cars without an engine report in the treatment year
 why_strict <- why_sum(map_dfr(filter(why_m, part == "Electrical system")$d, ~ why_match(filter(.x, engine_now == 0))$pairs))
 # One problem or several? Electrical only, fuel system only, or both, each against cars with neither
@@ -1436,6 +1445,28 @@ why_e %>% mutate(label = fct_rev(factor(paste0(ifelse(part %in% WHY[3:4], "Check
 * **What is left:** electrical minus the checks is `r pts(why_net_1$effect)` points in `r WHY_YEAR` (95% range `r rng(why_net_1)``r if (why_net_1$low <= 0) ", so it could be zero"`) and `r pts(why_net$effect)` over six years (`r rng(why_net)`).
 * **Same complaint?** Many electrical complaints also name the engine. For cars with no engine report that year, the gap is `r pts(why_strict$effect)` points (`r rng(why_strict)`, six years)`r if (why_strict$low <= 0) ", which could also be zero"`.
 
+Row {data-height=430}
+---------------------------------------------------------------------
+
+### A tighter test: exactly one electrical report {data-width=640}
+
+```{r why-tight}
+why_tight %>% transmute(Years = ifelse(only, as.character(WHY_YEAR), paste("2019 to", WHY_YEAR)), `Treated = electrical reports` = ifelse(one, "Exactly one", "One or more (main test)"), Pairs = comma(Pairs), `Extra chance (points)` = pts(effect), `95% range` = rng(why_tight),
+                        `p-value` = pval(p), `Minus the checks` = pts(net), `95% range ` = paste0(pts(net_low), " to ", pts(net_high)), `Balance gap` = f(gap)) %>%
+  nice_kbl(caption = "Engine report the next year. Control cars had no electrical report")
+```
+
+* **H₀:** among similar cars, exactly one electrical report in a year, rather than none, makes no difference to the chance of an engine report the next year. E[Y(1) − Y(0)] = 0
+* **H₁:** it does make a difference. E[Y(1) − Y(0)] ≠ 0
+
+### What it shows {data-width=360}
+
+* **Why:** SUTVA needs one version of the treatment. "One or more" mixes cars with 1 report and cars with up to `r max(why_main$d[[1]]$reports)`.
+* **Result:** the `r WHY_YEAR` gap falls from `r pts(why_row("Electrical system")$effect)` to `r pts(why_t1$effect)` points (`r rng(why_t1)`). `r if (why_t1$p >= 0.05) "We can't reject H₀." else "The groups still differ."` Over six years, `r pts(why_t6$net)` is left after the checks (`r pts(why_t6$net_low)` to `r pts(why_t6$net_high)`).
+* **So** much of the main gap comes from cars with several reports. That could be a real build-up or just popular cars.
+* **Still not one version:** the data only says "electrical system", which could be a battery, wiring or a sensor.
+* **Added after seeing the main result**, so it doesn't replace it. It pairs `r why_t1$Pairs` of `r why_one_treated` treated cars.
+
 Row {data-height=480}
 ---------------------------------------------------------------------
 
@@ -1465,7 +1496,7 @@ Row {data-height=460}
 rules <- tribble(~Rule, ~`What it means`, ~`What we checked`, ~Verdict,
   "Random assignment", "A coin flip decides who is treated.", "Not possible: nobody assigns car problems. Matching imitates it, but only for what we measured.", "Not met",
   "SUTVA 1: no interference", "One car’s problem doesn’t change another car’s outcome.", paste0("Electrical reports on other model years of the same model shifted untreated cars by ", pts(why_spill$effect), " points (95% range ", rng(why_spill), "). That range is too wide to rule it out."), if (why_spill$low > 0 | why_spill$high < 0) "Not met" else "Not detected",
-  "SUTVA 2: one version of treatment", "Every treated car gets the same treatment.", paste0("It varies: ", paste0(pts(why_dose$effect), " points (", rng(why_dose), ") with ", why_dose$dose, collapse = ", "), " electrical reports. An electrical problem can also be many things."), "Not met",
+  "SUTVA 2: one version of treatment", "Every treated car gets the same treatment.", paste0("It varies: ", paste0(pts(why_dose$effect), " points (", rng(why_dose), ") with ", why_dose$dose, collapse = ", "), " electrical reports. The tighter test above fixes the number, but an electrical problem can still be many things."), "Not met",
   "One row per car", "A car is treated or control, never both.", paste0("True for the ", WHY_YEAR, " test. In the six-year version cars repeat, so whole car models are redrawn for the ranges."), "Met",
   "Overlap", "Every car could have been in either group.", paste0("Only ", pct(why_row("Electrical system")$Pairs / why_1$n_treated, 0), " of treated cars had a similar untreated car."), "Partly met",
   "Nothing important left out", "No hidden cause of both problems.", paste0("The check parts should show 0 but show ", pts(why_net$check), ". We have no sales numbers."), if (any(why_checks_p < 0.05)) "Not met" else "Not detected",
@@ -1549,7 +1580,7 @@ tribble(~Question, ~Answer, ~Evidence,
   "Which types of part fail most?", paste(by_part$Part[1:3], collapse = ", "), paste0("Reported on ", pct(by_part$Actual[1], 0), ", ", pct(by_part$Actual[2], 0), " and ", pct(by_part$Actual[3], 0), " of cars in 2025"),
   "Which model works, and why?", "Penalized logistic regression", paste0("Failures repeat, and scaled report counts, car age and type of part capture that. The penalty keeps many combined features in check. PR AUC: ", f(T_log$`PR AUC`, 3), " vs. ", f(T_bic$`PR AUC`, 3), " with BIC and ", f(T_rf$`PR AUC`, 3), " for the forest"),
   "Does vPIC help?", "It improves the fit, but barely the scores", paste0(sum(kept %in% vpic_x), " of 10 vPIC features stay after BIC, which falls by ", f(bic_without_vpic - now$bic, 0), " with them. Past reports carry most of the signal"),
-  "Can we say why a part fails?", "Only a hint, not proof", paste0("Cars with an electrical report were ", round(100 * why_row("Electrical system")$effect), " points more likely to get an engine report the next year. Unrelated parts also show about ", round(100 * why_net$check), " points"),
+  "Can we say why a part fails?", "Only a hint, not proof", paste0("Cars with an electrical report were ", round(100 * why_row("Electrical system")$effect), " points more likely to get an engine report the next year. Unrelated parts also show about ", round(100 * why_net$check), " points. With exactly one report the gap is ", pts(why_t1$effect), " (", rng(why_t1), ")"),
   "Do some types of part get more reports?", "Yes", paste0("ANOVA: F = ", f(av_1$table[1, 4], 1), ", p ", pval(av_1$table[1, 5]), ". ", av_med$part[1], " and ", tolower(av_med$part[2]), " lead")
 ) %>% nice_kbl() %>% column_spec(1:2, bold = TRUE)
 ```
