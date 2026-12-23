@@ -1,5 +1,5 @@
 ---
-title: "Supplier Anomaly Detection and Plant Budgeting"
+title: "Car Part Failure Prediction"
 author: "Bhargav Ashok"
 output:
   flexdashboard::flex_dashboard:
@@ -8,21 +8,20 @@ output:
     theme:
       version: 4
       bg: "#FFFFFF"
-      fg: "#1B2A3A"
-      primary: "#1F4E79"
-      secondary: "#4A7FB0"
-      info: "#2E75B6"
-      navbar-bg: "#1F4E79"
+      fg: "#1C1C1A"
+      primary: "#C2511F"
+      secondary: "#6B6860"
+      info: "#C2511F"
+      navbar-bg: "#1C1C1A"
 params:
-  budget: 1000000     # yearly parts budget for one plant, in USD
-  plant: 984          # plant_id shown first on the Budget page (984 = General Motors LLC)
+  budget: 100000      # amount shown first on the Split a Budget page, in USD
+  plant: 984          # plant_id shown first on that page (984 = General Motors LLC)
 ---
 
 ```{r setup, include=FALSE}
-knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE,
-                      comment = NA, fig.width = 7, fig.height = 4.2, dpi = 110)
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, comment = NA)
 
-# install.packages(c("duckdb", "isotree", "dbscan"))   # run once if these are missing
+# install.packages(c("duckdb", "isotree"))   # run once if these are missing
 library(flexdashboard)
 library(DBI)
 library(duckdb)
@@ -32,76 +31,54 @@ library(kableExtra)
 library(DT)
 library(plotly)
 library(scales)
-library(gridExtra)
-library(randomForest)
-library(isotree)
-library(dbscan)
+library(MASS, exclude = "select")      # stepAIC: stepwise selection with BIC
+library(ranger)                        # random forest
+library(isotree)                       # isolation forest
 library(cluster)
 library(pROC)
 
-SEED   <- 4654
-B_BOOT <- 1000                          # bootstrap resamples and chance simulations
-N_CORES <- max(1, min(6, parallel::detectCores() - 2), na.rm = TRUE)   # cores used for fitting
-TEST_FROM <- as.Date("2025-01-01")      # orders from here on are only for the final test
+SEED    <- 4654
+B_BOOT  <- 1000                        # bootstrap resamples
+N_CORES <- max(1, min(6, parallel::detectCores() - 2), na.rm = TRUE)
+INK <- "#1C1C1A"; ORANGE <- "#D9622B"; GREY <- "#9B978C"; AMBER <- "#E5A92F"; GREEN <- "#4B8F3A"; RED <- "#B83A32"; PALE <- "#F7E9E1"
 options(knitr.kable.NA = "—")
 ```
 
-```{r load-data, include=FALSE}
-# Load the gold tables with DuckDB.
-# MotherDuck publishes no DuckDB extension for R on Windows, so Windows reads the parquet copies made by
-# export_gold.py. On Mac, Linux or WSL, with a motherduck_token set, the same tables are read live.
-con <- dbConnect(duckdb::duckdb())
-on_windows <- .Platform$OS.type == "windows"
-live <- !on_windows && nzchar(Sys.getenv("motherduck_token"))
-if (live) {
-  dbExecute(con, "INSTALL 'motherduck'")
-  dbExecute(con, "LOAD 'motherduck'")
-  dbExecute(con, "ATTACH 'md:'")
-}
-gold <- function(table, tail = "") {
-  from <- if (live) paste0('"vPIC_finance_data_synthetic".gold.', table) else
-    paste0("read_parquet('data/", table, ".parquet')")
-  as_tibble(dbGetQuery(con, paste("SELECT * FROM", from, tail)))
-}
-ml_raw   <- gold("ml_receipts", "ORDER BY order_date, receipt_id")
-receipts <- gold("receipts", "ORDER BY receipt_id")
-budget   <- gold("plant_budget", "ORDER BY plant_id, budget_usd DESC")
-settings <- gold("settings")
-dbDisconnect(con, shutdown = TRUE)
-LIMIT <- settings$failure_rate_threshold
-K_SMOOTH <- settings$smoothing_receipts
-```
 
 ```{r helpers, include=FALSE}
 # Formatting
 f    <- function(x, d = 2) formatC(x, format = "f", digits = d, big.mark = ",")
 pct  <- function(x, d = 1) paste0(formatC(100 * x, format = "f", digits = d), "%")
 usd  <- function(x) paste0("$", formatC(round(x), format = "d", big.mark = ","))
+nice_car <- function(x) str_to_title(x) %>% str_replace_all(c("^Gmc" = "GMC", "^Bmw" = "BMW", "\\bSuv\\b" = "SUV", "\\bCr-V\\b" = "CR-V", "\\bHr-V\\b" = "HR-V", "\\bRav4\\b" = "RAV4", "\\bCx-" = "CX-"))
 pval <- function(p) ifelse(p < 0.001, "< 0.001", formatC(p, format = "f", digits = 3))
 
-theme_dash <- function(base_size = 12) {
-  theme_minimal(base_size = base_size) +
-    theme(plot.title = element_text(face = "bold", color = "#1F4E79"),
-          plot.subtitle = element_text(color = "#4A5A6A"),
-          legend.position = "bottom", panel.grid.minor = element_blank())
+# Every chart is an interactive Plotly chart in one shared style
+styled <- function(p, x = "", y = "", pct_y = FALSE, legend = TRUE, ...) {
+  p %>% layout(font = list(family = "Inter, 'Segoe UI', Arial, sans-serif", size = 13, color = INK), paper_bgcolor = "rgba(0,0,0,0)",
+               plot_bgcolor = "rgba(0,0,0,0)", margin = list(t = 10, r = 10, b = 40, l = 10), showlegend = legend, legend = list(orientation = "h", y = -0.18),
+               xaxis = list(title = x, gridcolor = "#ECEAE4", zeroline = FALSE, automargin = TRUE),
+               yaxis = c(list(title = y, gridcolor = "#ECEAE4", zeroline = FALSE, automargin = TRUE), if (pct_y) list(tickformat = ".0%")),
+               hoverlabel = list(font = list(family = "Inter, 'Segoe UI', Arial, sans-serif"))) %>%
+    layout(...) %>% config(displayModeBar = FALSE, responsive = TRUE)
 }
 nice_kbl <- function(df, caption = NULL, digits = 3) {
   kbl(df, caption = caption, digits = digits, format = "html", format.args = list(big.mark = ",")) %>%
     kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = TRUE, font_size = 13) %>%
-    row_spec(0, background = "#1F4E79", color = "white", bold = TRUE)
+    row_spec(0, background = "#1C1C1A", color = "white", bold = TRUE)
 }
 # Metric table with the best value in each column highlighted
 scorecard <- function(df, lower = character(), higher = character(), digits = 3, caption = NULL) {
   shown <- df %>% mutate(across(where(is.numeric), ~ round(.x, digits)))
   k <- kbl(shown, caption = caption, format = "html", format.args = list(big.mark = ",")) %>%
     kable_styling(bootstrap_options = c("hover", "condensed"), full_width = TRUE, font_size = 13) %>%
-    row_spec(0, background = "#1F4E79", color = "white", bold = TRUE)
+    row_spec(0, background = "#1C1C1A", color = "white", bold = TRUE)
   for (col in intersect(c(lower, higher), names(df))) {
     v <- shown[[col]]
     if (all(is.na(v))) next
     best <- if (col %in% lower) which(v == min(v, na.rm = TRUE)) else which(v == max(v, na.rm = TRUE))
     k <- column_spec(k, which(names(df) == col),
-                     background = ifelse(seq_along(v) %in% best, "#D6E8F7", "#FFFFFF"), bold = seq_along(v) %in% best)
+                     background = ifelse(seq_along(v) %in% best, "#F7DCCD", "#FFFFFF"), bold = seq_along(v) %in% best)
   }
   k
 }
@@ -118,7 +95,7 @@ kpi_tiles <- function(...) {
                    htmltools::div(class = "kpi-note", t$note))))
 }
 
-# Metrics: y is 0/1, s is a score where higher = more suspicious
+# Metrics: y is 0/1, s is a score where higher = more likely to fail
 auc_f <- function(y, s) as.numeric(pROC::auc(pROC::roc(y, s, levels = c(0, 1), direction = "<", quiet = TRUE)))
 pr_points <- function(y, s) {
   o <- order(-s); y <- y[o]; s <- s[o]
@@ -144,8 +121,8 @@ best_cut <- function(y, s) {
   p <- pr_points(y, s); cuts <- sort(unique(s), decreasing = TRUE)
   cuts[which.max(2 * p$precision * p$recall / (p$precision + p$recall + 1e-12))]
 }
-# PR AUC in B resamples of whole suppliers, so suppliers with many deliveries do not fake extra certainty.
-# Every model is scored on the same resamples (draws = suppliers x B counts).
+# PR AUC in B resamples of whole car models, because rows about the same car are not independent.
+# Every model is scored on the same resamples (draws = car models x B counts).
 boot_ap <- function(y, s, g, draws) {
   o <- order(-s); y <- y[o]; g <- g[o]; end <- which(c(s[o][-1] != s[o][-length(s)], TRUE))
   apply(draws, 2, function(k) {
@@ -172,357 +149,325 @@ sig_kbl <- function(sig, caption) {
     column_spec(which(names(sig) == "Significant?"), bold = TRUE,
                 color = ifelse(sig$`Significant?` == "Yes", "#1F6E3A", "#9C2A2A"))
 }
-cm_plot <- function(y, hit, title, labs_yn = c("Normal", "High failure")) {
-  tibble(Actual = factor(ifelse(y == 1, labs_yn[2], labs_yn[1]), labs_yn),
-         Flagged = factor(ifelse(hit, "Flagged", "Not flagged"), c("Not flagged", "Flagged"))) %>%
-    count(Actual, Flagged, .drop = FALSE) %>%
-    group_by(Actual) %>% mutate(share = n / sum(n)) %>% ungroup() %>%
-    ggplot(aes(Flagged, Actual, fill = share)) + geom_tile(color = "white") +
-    geom_text(aes(label = paste0(comma(n), "\n", percent(share, 1)), color = share > 0.5), size = 3.6, show.legend = FALSE) +
-    scale_color_manual(values = c(`FALSE` = "#1B2A3A", `TRUE` = "white")) +
-    scale_fill_gradient(low = "#F4F8FC", high = "#1F4E79", limits = c(0, 1)) +
-    labs(title = title, x = NULL, y = NULL) + theme_dash(11) + theme(legend.position = "none")
-}
-wilson <- function(x, n, z = 1.96) {
-  p <- x / n; mid <- p + z^2 / (2 * n); half <- z * sqrt(p * (1 - p) / n + z^2 / (4 * n^2))
-  list(low = pmax(0, (mid - half) / (1 + z^2 / n)), high = pmin(1, (mid + half) / (1 + z^2 / n)))
+cm_plot <- function(y, hit) {
+  m <- tibble(y, hit) %>% count(y, hit) %>% complete(y = 0:1, hit = c(FALSE, TRUE), fill = list(n = 0)) %>% group_by(y) %>% mutate(share = n / sum(n)) %>% ungroup()
+  z <- matrix(m$share[order(m$y, m$hit)], 2, byrow = TRUE); n <- matrix(m$n[order(m$y, m$hit)], 2, byrow = TRUE)
+  xs <- c("Not flagged", "Flagged"); ys <- c("Did not fail", "Failed")
+  plot_ly(x = xs, y = ys, z = z, type = "heatmap", colorscale = list(c(0, "#FBF6F2"), c(1, ORANGE)), zmin = 0, zmax = 1, showscale = FALSE, hoverinfo = "skip") %>%
+    add_annotations(x = rep(xs, each = 2), y = rep(ys, 2), text = paste0("<b>", comma(as.vector(n)), "</b><br>", pct(as.vector(z), 0)), showarrow = FALSE,
+                    font = list(size = 15, color = INK)) %>% styled(legend = FALSE)
 }
 ```
 
-```{r supplier-profiles, include=FALSE}
-# One row per supplier (part manufacturer), before 2025 and in 2025.
-# p_size = average failure rate of deliveries with the same number of pieces. Adding it up gives the failures
-# a supplier would have from its delivery sizes alone.
-receipts <- receipts %>% group_by(qty_received) %>% mutate(p_size = mean(high_failure)) %>% ungroup() %>%
-  group_by(part_category) %>% mutate(rel_price = unit_price_usd / median(unit_price_usd)) %>% ungroup()
-avg_rate <- mean(receipts$high_failure[which(receipts$received_date < TEST_FROM)])
-summarise_suppliers <- function(d) {
-  d %>% group_by(supplier_id) %>%
-    summarise(deliveries = n(), failures = sum(high_failure), expected = sum(p_size), variance = sum(p_size * (1 - p_size)),
-              unit_reject = sum(qty_rejected) / sum(qty_received), spend = sum(received_value_usd),
-              rejected_cost = sum(rejected_cost_usd), late_sd = sd(days_late, na.rm = TRUE),
-              days_late = mean(days_late, na.rm = TRUE), rel_price = median(rel_price), .groups = "drop") %>%
-    mutate(rate = failures / deliveries, z = (failures - expected) / sqrt(variance),
-           cost_rate = rejected_cost / spend,
-           shrunk = (failures + K_SMOOTH * avg_rate) / (deliveries + K_SMOOTH))
-}
-all_years <- summarise_suppliers(receipts)
-past      <- summarise_suppliers(filter(receipts, received_date < TEST_FROM))
-later     <- summarise_suppliers(filter(receipts, order_date >= TEST_FROM))
-names_of  <- distinct(receipts, supplier_id, supplier_name)
 
-# Do suppliers differ more than chance? Redraw every outcome from delivery size alone, many times.
-set.seed(SEED)
-grp <- as.integer(factor(receipts$supplier_id))
-spread_of <- function(o) sum((o - all_years$expected)^2 / all_years$variance) / nrow(all_years)
-spread_real <- spread_of(all_years$failures)
-spread_sim  <- replicate(B_BOOT, spread_of(rowsum(as.integer(runif(nrow(receipts)) < receipts$p_size), grp)[, 1]))
-spread_p <- mean(spread_sim >= spread_real)
+```{r load-data, include=FALSE}
+# Read every table with DuckDB. The NHTSA files are written by fetch_nhtsa.py.
+# On Windows the budget table is a parquet copy (export_gold.py), because MotherDuck publishes no DuckDB
+# extension for R on Windows. On Mac, Linux or WSL, with a motherduck_token set, it is read live.
+con <- dbConnect(duckdb::duckdb())
+live <- .Platform$OS.type != "windows" && nzchar(Sys.getenv("motherduck_token"))
+if (live) for (s in c("INSTALL 'motherduck'", "LOAD 'motherduck'", "ATTACH 'md:'")) dbExecute(con, s)
+budget <- as_tibble(dbGetQuery(con, paste("SELECT * FROM", if (live) '"vPIC_finance_data_synthetic".gold.plant_budget' else
+  "read_parquet('data/plant_budget.parquet')", "ORDER BY plant_id, spend_share DESC")))
 
-# Clusters of supplier profiles (k-means on standardised columns, k by silhouette)
-prof_cols <- c("z", "unit_reject", "cost_rate", "days_late", "late_sd", "rel_price")
-prof_labs <- c(z = "Failures vs. expected (z)", unit_reject = "Share of pieces rejected", cost_rate = "Reject cost rate",
-               days_late = "Average days late", late_sd = "Spread of days late", rel_price = "Price vs. part median")
-prof_x <- scale(as.matrix(past[prof_cols]))
-sil <- map_dbl(2:6, function(k) { set.seed(SEED); mean(silhouette(kmeans(prof_x, k, nstart = 20)$cluster, dist(prof_x))[, 3]) })
-best_k <- (2:6)[which.max(sil)]
-set.seed(SEED); km <- kmeans(prof_x, best_k, nstart = 20)
-pca <- prcomp(prof_x)
+# NHTSA's component names -> plain part types. Entries that name no car part are left out.
+part_map <- tribble(~pattern, ~part,
+  "ENGINE%", "Engine",                       "POWER TRAIN%", "Transmission",
+  "ELECTRICAL SYSTEM%", "Electrical system", "FUEL%", "Fuel system",
+  "HYBRID PROPULSION%", "Fuel system",       "SERVICE BRAKES%", "Brakes",
+  "PARKING BRAKE%", "Brakes",                "STEERING%", "Steering",
+  "SUSPENSION%", "Suspension",               "AIR BAGS%", "Airbags",
+  "SEAT BELTS%", "Seat belts",               "SEATS%", "Seats",
+  "EXTERIOR LIGHTING%", "Exterior lights",   "VISIBILITY%", "Windows and wipers",
+  "STRUCTURE%", "Body structure",            "LATCHES%", "Body structure",
+  "WHEELS%", "Wheels",                       "TIRES%", "Tires",
+  "VEHICLE SPEED CONTROL%", "Speed control",
+  "ELECTRONIC STABILITY%", "Driver-assist sensors", "TRACTION CONTROL%", "Driver-assist sensors",
+  "BACK OVER%", "Driver-assist sensors",     "FORWARD COLLISION%", "Driver-assist sensors",
+  "LANE DEPARTURE%", "Driver-assist sensors")
+dbWriteTable(con, "part_map", as.data.frame(part_map), overwrite = TRUE)
+
+# One complaint can be listed under several trims of the same car. Keep it once, under the trim with most complaints.
+dbExecute(con, "CREATE TABLE complaints AS
+  WITH raw AS (SELECT *, count(*) OVER (PARTITION BY make, model, model_year) AS n_vehicle
+               FROM read_parquet('data/nhtsa_complaints.parquet') WHERE filed IS NOT NULL)
+  SELECT make, model, model_year, odi_number, filed, components, crash, fire FROM raw
+  QUALIFY row_number() OVER (PARTITION BY odi_number ORDER BY n_vehicle DESC, make, model, model_year) = 1")
+# One row per complaint and part (a complaint can name several parts)
+dbExecute(con, "CREATE TABLE failures AS
+  SELECT DISTINCT c.make, c.model, c.model_year, c.odi_number, c.filed, c.crash OR c.fire AS severe, m.part
+  FROM (SELECT *, unnest(string_split(replace(components, ', ', ' - '), ',')) AS name FROM complaints) c
+  JOIN part_map m ON trim(c.name) LIKE m.pattern")
+dbExecute(con, "CREATE TABLE recalls AS
+  SELECT DISTINCT r.make, r.model, r.model_year, r.campaign, r.received, m.part
+  FROM read_parquet('data/nhtsa_recalls.parquet') r JOIN part_map m ON trim(r.component) LIKE m.pattern")
+AS_OF <- dbGetQuery(con, "SELECT max(filed) AS d FROM complaints")$d
 ```
 
-```{r model-data, include=FALSE}
-# Only what is known when the order is placed. y_ columns are outcomes and never used as inputs.
-q_med <- median(ml_raw$qty_ordered[ml_raw$split == "train"], na.rm = TRUE)
-d_med <- median(ml_raw$promised_days[ml_raw$split == "train"], na.rm = TRUE)
-ml <- ml_raw %>% transmute(
-  split, supplier_id, y = y_high_failure,
-  log_qty = log10(coalesce(qty_ordered, q_med)), log_price = log10(unit_price_usd),
-  promised_days = as.numeric(coalesce(promised_days, d_med)), order_month = as.numeric(order_month),
-  log_history = log10(1 + supplier_prior_receipts),
-  supplier_prior = supplier_prior_failure_rate, make_prior = make_prior_failure_rate,
-  model_prior = model_prior_failure_rate, plant_prior = plant_prior_failure_rate,
-  part_category = factor(part_category))
-x_lab <- c(log_qty = "Order size", log_price = "Unit price", promised_days = "Promised delivery days", order_month = "Order month",
-           log_history = "Supplier's past deliveries", supplier_prior = "Supplier's past failure rate",
-           make_prior = "Brand's past failure rate", model_prior = "Car model's past failure rate",
-           plant_prior = "Plant's past failure rate", part_category = "Part category")
-X_num <- setdiff(names(x_lab), "part_category"); X_all <- names(x_lab)
-train <- filter(ml, split == "train"); valid <- filter(ml, split == "valid"); test <- filter(ml, split == "test")
-xdf <- function(d, cols = X_all) as.data.frame(d[cols])
+```{r features, include=FALSE}
+# One row = one part on one car (make, model, model year) on one date.
+# Inputs only use reports filed BEFORE that date. The outcome is what owners report in the 12 months after it.
+# A car enters once owners have filed at least one complaint about it, which is known on that date.
+dates <- tibble(as_of = c(as.Date(paste0(2017:2025, "-01-01")), AS_OF + 1), target_year = c(2017:2025, 9999L))
+dbWriteTable(con, "dates", as.data.frame(dates), overwrite = TRUE)
+panel <- as_tibble(dbGetQuery(con, "
+WITH cars AS (
+  SELECT d.as_of, d.target_year, c.make, c.model, c.model_year,
+         count(*) AS car_all, count(*) FILTER (c.filed >= d.as_of - INTERVAL 1 YEAR) AS car_12m
+  FROM dates d JOIN complaints c ON c.filed < d.as_of GROUP BY ALL),
+grid AS (SELECT * FROM cars CROSS JOIN (SELECT DISTINCT part FROM part_map)),
+own AS (
+  SELECT d.as_of, f.make, f.model, f.model_year, f.part,
+         count(*) FILTER (f.filed < d.as_of) AS part_all,
+         count(*) FILTER (f.filed < d.as_of AND f.filed >= d.as_of - INTERVAL 1 YEAR) AS part_12m,
+         count(*) FILTER (f.filed < d.as_of - INTERVAL 1 YEAR AND f.filed >= d.as_of - INTERVAL 2 YEAR) AS part_prev,
+         count(*) FILTER (f.filed < d.as_of AND f.filed >= d.as_of - INTERVAL 3 MONTH) AS part_3m,
+         count(*) FILTER (f.filed < d.as_of AND f.severe) AS part_severe,
+         max(f.filed) FILTER (f.filed < d.as_of) AS last_report,
+         count(*) FILTER (f.filed >= d.as_of AND f.filed < d.as_of + INTERVAL 1 YEAR) AS next_12m
+  FROM dates d JOIN failures f ON f.filed < d.as_of + INTERVAL 1 YEAR GROUP BY ALL),
+rec AS (
+  SELECT d.as_of, r.make, r.model, r.model_year, r.part, count(DISTINCT r.campaign) AS recalls
+  FROM dates d JOIN recalls r ON r.received < d.as_of GROUP BY ALL),
+j AS (
+  SELECT g.*, coalesce(o.part_all, 0) AS part_all, coalesce(o.part_12m, 0) AS part_12m, coalesce(o.part_prev, 0) AS part_prev,
+         coalesce(o.part_3m, 0) AS part_3m, coalesce(o.part_severe, 0) AS part_severe, coalesce(r.recalls, 0) AS recalls,
+         coalesce(date_diff('day', o.last_report, g.as_of) / 30.4, 120) AS months_since, coalesce(o.next_12m, 0) AS next_12m,
+         year(g.as_of) - g.model_year AS age
+  FROM grid g LEFT JOIN own o USING (as_of, make, model, model_year, part) LEFT JOIN rec r USING (as_of, make, model, model_year, part))
+SELECT *, sum(part_12m) OVER (PARTITION BY as_of, make, model, part) - part_12m AS sibling_12m,
+       (sum(part_12m) OVER (PARTITION BY as_of, make, part) - part_12m) / greatest(count(*) OVER (PARTITION BY as_of, make, part) - 1, 1) AS make_part_rate,
+       (sum(part_12m) OVER (PARTITION BY as_of, part) - part_12m) / greatest(count(*) OVER (PARTITION BY as_of, part) - 1, 1) AS part_rate
+FROM j ORDER BY as_of, make, model, model_year, part")) %>%
+  mutate(y = as.integer(next_12m > 0), part = factor(part), car = paste(make, model, model_year),
+         across(c(car_all, car_12m, part_all, part_12m, part_prev, part_3m, part_severe, recalls, sibling_12m, make_part_rate, part_rate),
+                ~ log1p(as.numeric(.x)), .names = "l_{.col}"), age2 = age^2)
+train <- filter(panel, target_year <= 2023); valid <- filter(panel, target_year == 2024)
+test  <- filter(panel, target_year == 2025); future <- filter(panel, target_year == 9999)
 base_rate <- mean(test$y)
+X_num <- c("l_part_all", "l_part_12m", "l_part_prev", "l_part_3m", "l_part_severe", "l_recalls", "months_since", "l_car_all",
+           "l_car_12m", "age", "age2", "l_sibling_12m", "l_make_part_rate", "l_part_rate")
 ```
 
-```{r model-zscore, include=FALSE}
-# Baseline 1: Z score. How many standard deviations from the training average, for the most unusual column
-mu <- sapply(train[X_num], mean); s_d <- sapply(train[X_num], sd)
-z_of <- function(d) scale(as.matrix(d[X_num]), mu, s_d)
-score_z <- function(d) apply(abs(z_of(d)), 1, max)
+```{r eda-data, include=FALSE}
+# Tables behind the exploratory plots
+n_complaints <- dbGetQuery(con, "SELECT count(*) AS n FROM complaints")$n
+n_listed <- dbGetQuery(con, "SELECT count(*) AS n FROM read_parquet('data/nhtsa_complaints.parquet') WHERE filed IS NOT NULL")$n
+years_n <- dbGetQuery(con, "SELECT year(filed) AS year, count(*) AS n FROM complaints WHERE filed >= '2014-01-01' GROUP BY 1 ORDER BY 1")
+parts_n <- dbGetQuery(con, "SELECT part, count(*) AS n FROM failures GROUP BY 1 ORDER BY n DESC")
+age_n <- panel %>% filter(target_year <= 2025, part %in% parts_n$part[1:4], age >= 0) %>% group_by(part = as.character(part), age) %>% summarise(rate = mean(y), n = n(), .groups = "drop") %>% filter(n >= 100)
+age_top <- age_n %>% group_by(part) %>% arrange(age) %>% summarise(first = first(rate), last = last(rate)) %>% arrange(match(part, parts_n$part))
+n_parts <- nlevels(panel$part)
+heat_d <- dbGetQuery(con, "SELECT part, year(filed) AS year, count(*) AS n FROM failures WHERE filed >= '2016-01-01' GROUP BY 1, 2") %>% group_by(year) %>% mutate(share = n / sum(n)) %>% ungroup()
+heat <- heat_d %>% dplyr::select(-n) %>% arrange(year) %>% pivot_wider(names_from = year, values_from = share, values_fill = 0) %>% arrange(match(part, rev(parts_n$part))) %>% column_to_rownames("part") %>% as.matrix()
+heat_first <- colnames(heat)[1]; heat_last <- colnames(heat)[ncol(heat)]
+heat_change <- tibble(part = rownames(heat), from = heat[, 1], to = heat[, ncol(heat)]) %>% mutate(change = to - from)
+heat_up <- slice_max(heat_change, change, n = 1, with_ties = FALSE); heat_down <- slice_min(heat_change, change, n = 1, with_ties = FALSE)
+# Clusters: each car's mix of reported parts (square root, so rare parts count too)
+mix <- as_tibble(dbGetQuery(con, "SELECT make || ' ' || model || ' ' || model_year AS car, part, count(*) AS n FROM failures GROUP BY ALL")) %>%
+  group_by(car) %>% filter(sum(n) >= 50) %>% mutate(share = sqrt(n / sum(n))) %>% ungroup() %>% dplyr::select(-n) %>% pivot_wider(names_from = part, values_from = share, values_fill = 0) %>% arrange(car)
+mix_x <- as.matrix(mix[-1]); set.seed(SEED)
+km <- map(2:6, ~ kmeans(mix_x, .x, nstart = 20)); cl_sil <- map_dbl(km, ~ mean(silhouette(.x$cluster, dist(mix_x))[, 3])); km <- km[[which.max(cl_sil)]]; cl_k <- nrow(km$centers)
+stand_out <- apply(km$centers - matrix(colMeans(mix_x), cl_k, ncol(mix_x), byrow = TRUE), 1, function(v) colnames(mix_x)[which.max(v)])
+cl_points <- as_tibble(prcomp(mix_x)$x[, 1:2]) %>% mutate(car = nice_car(mix$car), Group = factor(paste0(km$cluster, ": ", stand_out[km$cluster])))
 ```
 
-```{r model-isoforest, include=FALSE}
-# Isolation forest. Each supplier gets the same total weight, so big suppliers do not define "normal" alone.
-w_supplier <- 1 / as.numeric(table(train$supplier_id)[train$supplier_id])
-fit_iso <- function(sample_size, ntry, guided, weights = w_supplier, ntrees = 500, cols = X_all) {
-  isolation.forest(xdf(train, cols), ntrees = ntrees, sample_size = sample_size, ndim = 1, ntry = ntry,
-                   prob_pick_pooled_gain = guided, sample_weights = weights,
-                   weights_as_sample_prob = TRUE, seed = SEED, nthreads = N_CORES)
-}
-# ntry only matters when splits are chosen by gain, so "random splits" has a single setting
-iso_grid <- expand_grid(sample_size = c(256, 1024, 4096), guided = c(0, 1), ntry = c(1, 3, 5, 10)) %>%
-  filter(guided == 1 | ntry == 1)
-iso_grid$pr_auc <- pmap_dbl(iso_grid, function(sample_size, guided, ntry)
-  ap_f(valid$y, predict(fit_iso(sample_size, ntry, guided, ntrees = 200), xdf(valid))))
-iso_best <- slice_max(iso_grid, pr_auc, n = 1, with_ties = FALSE)
-iso <- fit_iso(iso_best$sample_size, iso_best$ntry, iso_best$guided)
-iso_flat <- fit_iso(iso_best$sample_size, iso_best$ntry, iso_best$guided, weights = rep(1, nrow(train)))
-iso_nosize <- fit_iso(iso_best$sample_size, iso_best$ntry, iso_best$guided, cols = setdiff(X_all, "log_qty"))
-score_iso <- function(d) predict(iso, xdf(d))
-score_iso_nosize <- function(d) predict(iso_nosize, xdf(d, setdiff(X_all, "log_qty")))
+```{r model-select, include=FALSE}
+# Main model: logistic regression. Stepwise selection keeps a feature only if it lowers BIC on 2017-2023.
+full_formula <- as.formula(paste("y ~ part +", paste(X_num, collapse = " + ")))
+full_model <- glm(full_formula, binomial, train)
+logit <- stepAIC(full_model, direction = "both", k = log(nrow(train)), trace = 0)
+kept <- setdiff(attr(terms(logit), "term.labels"), "part"); dropped <- setdiff(X_num, kept)
+score_logit <- function(d) as.numeric(predict(logit, d, type = "response"))
 ```
 
-```{r model-lof, include=FALSE}
-# Local Outlier Factor: how sparse is the area around an order compared with the area around its neighbours?
-# Neighbours come from a random 5,000 training orders, so test orders never judge each other.
-set.seed(SEED); lof_ref <- z_of(train)[sample(nrow(train), 5000), ]
-lof_model <- function(k) {
-  nn <- kNN(lof_ref, k); kd <- nn$dist[, k]
-  dens <- function(dist, id) 1 / pmax(rowMeans(pmax(dist, matrix(kd[id], ncol = k))), 1e-9)
-  ref_dens <- dens(nn$dist, nn$id)
-  function(d) { q <- kNN(lof_ref, k, query = z_of(d)); rowMeans(matrix(ref_dens[q$id], ncol = k)) / dens(q$dist, q$id) }
-}
-lof_grid <- tibble(k = c(20, 50))
-lof_fits <- map(lof_grid$k, lof_model)
-lof_valid <- map(lof_fits, ~ .x(valid))
-lof_grid$pr_auc <- map_dbl(lof_valid, ~ ap_f(valid$y, .x))
-lof_k <- lof_grid$k[which.max(lof_grid$pr_auc)]
-score_lof <- lof_fits[[which.max(lof_grid$pr_auc)]]
-```
-
-```{r model-randomforest, include=FALSE}
-# Baseline 2: random forest classification. Every tree sees as many normal as high-failure deliveries.
-y_train <- factor(ifelse(train$y == 1, "Yes", "No")); n_yes <- sum(train$y)
-# Forests are independent of each other, so they are fitted at the same time on several cores
-fit_rf <- function(mtry, ntree, cols = X_all, importance = FALSE) {
-  set.seed(SEED)
-  randomForest(x = xdf(train, cols), y = y_train, ntree = ntree, mtry = mtry, strata = y_train,
-               sampsize = c(No = n_yes, Yes = n_yes), nodesize = 25, importance = importance)
-}
-cl <- parallel::makeCluster(N_CORES)
-invisible(parallel::clusterEvalQ(cl, library(randomForest)))
-parallel::clusterExport(cl, c("SEED", "train", "y_train", "n_yes", "X_all", "xdf", "fit_rf"), envir = environment())
-rf_grid <- tibble(mtry = c(1, 2, 3, 5, 7, 10))
-rf_grid$oob_auc <- map_dbl(parallel::parLapplyLB(cl, rf_grid$mtry, function(m) fit_rf(m, 200)$votes[, "Yes"]), ~ auc_f(train$y, .x))
-rf_mtry <- rf_grid$mtry[which.max(rf_grid$oob_auc)]
-finals <- parallel::clusterApply(cl, list(
-  list(rf_mtry, 500, X_all, TRUE), list(min(rf_mtry, length(X_all) - 1), 300, setdiff(X_all, "log_qty"), FALSE)), function(a) do.call(fit_rf, a))
-parallel::stopCluster(cl)
-rf <- finals[[1]]; rf_nosize <- finals[[2]]
-score_rf <- function(d) predict(rf, xdf(d), type = "prob")[, "Yes"]
-score_rf_nosize <- function(d) predict(rf_nosize, xdf(d, setdiff(X_all, "log_qty")), type = "prob")[, "Yes"]
-rf_imp <- importance(rf, type = 1) %>% as.data.frame() %>% rownames_to_column("Variable") %>% arrange(MeanDecreaseAccuracy)
-
-# Votes from balanced trees run far too high as probabilities. Rescale them on the 2024 orders.
-vote_logit <- function(s) qlogis(pmin(pmax(s, 0.002), 0.998))
-rf_valid <- score_rf(valid)
-calib <- glm(y ~ v, binomial, data = tibble(y = valid$y, v = vote_logit(rf_valid)))
-prob_rf <- function(votes) as.numeric(predict(calib, tibble(v = vote_logit(votes)), type = "response"))
+```{r model-others, include=FALSE}
+# Baseline 1: Z score of last year's reports, one simple number and no learning
+mu <- mean(train$part_12m); s <- sd(train$part_12m)
+score_z <- function(d) (d$part_12m - mu) / s
+# Baseline 2: random forest. mtry (features tried per split) is chosen on 2024.
+fit_rf <- function(mtry, trees) ranger(x = as.data.frame(train[c("part", X_num)]), y = factor(train$y), probability = TRUE, mtry = mtry,
+                                       num.trees = trees, min.node.size = 30, seed = SEED, num.threads = N_CORES)
+prob_of <- function(m, d) predict(m, as.data.frame(d[c("part", X_num)]), num.threads = N_CORES)$predictions[, "1"]
+rf_grid <- tibble(mtry = c(1, 2, 3, 5, 8, 12)) %>% mutate(pr_auc = map_dbl(mtry, ~ ap_f(valid$y, prob_of(fit_rf(.x, 150), valid))))
+rf_mtry <- rf_grid$mtry[which.max(rf_grid$pr_auc)]
+tree_grid <- tibble(trees = c(5, 10, 25, 50, 100, 200, 400)) %>% mutate(pr_auc = map_dbl(trees, ~ ap_f(valid$y, prob_of(fit_rf(rf_mtry, .x), valid))))
+rf <- fit_rf(rf_mtry, 400)
+score_rf <- function(d) prob_of(rf, d)
+# The model from the first version, on the new data, to show why it was replaced
+iso <- isolation.forest(as.data.frame(train[X_num]), ntrees = 300, sample_size = 256, ndim = 1, seed = SEED, nthreads = N_CORES)
+iso_test <- predict(iso, as.data.frame(test[X_num])); iso_cut <- best_cut(valid$y, predict(iso, as.data.frame(valid[X_num])))
+T_iso <- class_scores(test$y, iso_test, iso_test >= iso_cut, "Isolation forest")
 ```
 
 ```{r model-scores, include=FALSE}
-# Score every model once on the 2025 test orders, with cutoffs fixed on 2024
-M <- list("Baseline 1: Z score" = score_z, "Baseline 2: Random forest" = score_rf, "Isolation forest" = score_iso,
-          "Local Outlier Factor" = score_lof, "Isolation forest without order size" = score_iso_nosize,
-          "Random forest without order size" = score_rf_nosize)
-sv  <- list("Baseline 2: Random forest" = rf_valid, "Local Outlier Factor" = lof_valid[[which.max(lof_grid$pr_auc)]])
-sc  <- map(M, ~ .x(test)); cut <- map2(M, names(M), ~ best_cut(valid$y, if (.y %in% names(sv)) sv[[.y]] else .x(valid))); hit <- map2(sc, cut, ~ .x >= .y)
+# Score each model once on 2025. The yes/no cutoffs come from 2024.
+M <- list("Baseline 1: Z score" = score_z, "Baseline 2: Random forest" = score_rf, "Logistic model (BIC)" = score_logit)
+sc <- map(M, ~ .x(test)); cut <- map(M, ~ best_cut(valid$y, .x(valid))); hit <- map2(sc, cut, ~ .x >= .y)
 tab <- bind_rows(class_scores(test$y, rep(0, nrow(test)), rep(TRUE, nrow(test)), "No skill: flag everything"),
                  pmap_dfr(list(sc, hit, names(M)), ~ class_scores(test$y, ..1, ..2, ..3)))
-row_of <- function(m) tab[tab$Model == m, ]
-T_z <- row_of("Baseline 1: Z score"); T_rf <- row_of("Baseline 2: Random forest"); T_iso <- row_of("Isolation forest")
-T_lof <- row_of("Local Outlier Factor"); T_ns <- row_of("Random forest without order size")
-T_ins <- row_of("Isolation forest without order size")
+T_none <- tab[1, ]; T_z <- tab[2, ]; T_rf <- tab[3, ]; T_log <- tab[4, ]
+worst <- min(unlist(tab[2:4, c("PR AUC", "ROC AUC", "F1", "Precision", "Recall", "Specificity", "Balanced accuracy", "Accuracy", "Kappa")]))
 
-g_test <- as.integer(factor(test$supplier_id)); n_g <- max(g_test)
+g_test <- as.integer(factor(paste(test$make, test$model))); n_g <- max(g_test)
 set.seed(SEED); draws <- replicate(B_BOOT, tabulate(sample.int(n_g, replace = TRUE), n_g))
 boots <- map(sc, ~ boot_ap(test$y, .x, g_test, draws))
-pos_g <- rowsum(test$y, g_test)[, 1]; n_in_g <- tabulate(g_test)
-boot_none <- colSums(draws * pos_g) / colSums(draws * n_in_g)          # no skill = share of high failures
-ap_test <- map_dbl(sc, ~ ap_f(test$y, .x))
-cmp <- function(label, a, b) gain_row(label, ap_test[[a]], if (is.null(b)) base_rate else ap_test[[b]],
-                                      boots[[a]], if (is.null(b)) boot_none else boots[[b]]) %>%
-  mutate(`ROC AUC p (DeLong)` = if (is.null(b)) "—" else pval(delong_p(test$y, sc[[a]], sc[[b]])))
-sig <- bind_rows(
-  cmp("Isolation forest vs. no skill", "Isolation forest", NULL),
-  cmp("Isolation forest vs. Baseline 1 (Z score)", "Isolation forest", "Baseline 1: Z score"),
-  cmp("Isolation forest vs. Baseline 2 (random forest)", "Isolation forest", "Baseline 2: Random forest"),
-  cmp("Local Outlier Factor vs. Baseline 1 (Z score)", "Local Outlier Factor", "Baseline 1: Z score"),
-  cmp("Random forest vs. Baseline 1 (Z score)", "Baseline 2: Random forest", "Baseline 1: Z score"),
-  cmp("Isolation forest without order size vs. no skill", "Isolation forest without order size", NULL),
-  cmp("Random forest without order size vs. no skill", "Random forest without order size", NULL))
+boot_none <- colSums(draws * rowsum(test$y, g_test)[, 1]) / colSums(draws * tabulate(g_test))
+ap_test <- map_dbl(sc, ~ ap_f(test$y, .x)); L <- "Logistic model (BIC)"
+cmp <- function(label, b) gain_row(label, ap_test[[L]], if (is.null(b)) base_rate else ap_test[[b]], boots[[L]], if (is.null(b)) boot_none else boots[[b]]) %>%
+  mutate(`ROC AUC p (DeLong)` = if (is.null(b)) "—" else pval(delong_p(test$y, sc[[L]], sc[[b]])))
+sig <- bind_rows(cmp("Logistic model vs. no skill", NULL), cmp("Logistic model vs. Baseline 1 (Z score)", "Baseline 1: Z score"),
+                 cmp("Logistic model vs. Baseline 2 (random forest)", "Baseline 2: Random forest"))
 
-# Does each model work equally well for suppliers with short and long histories?
-bands <- test %>% mutate(h = 10^log_history - 1,
-  band = cut(h, quantile(h, c(0, 1/3, 2/3, 1)), include.lowest = TRUE, labels = c("Short history", "Medium history", "Long history")))
-band_tab <- map_dfr(levels(bands$band), function(b) {
-  i <- which(bands$band == b)
-  tibble(`Supplier history` = b, `Past deliveries` = paste(range(round(bands$h[i])), collapse = " – "), `Test orders` = length(i),
-         `Isolation forest` = auc_f(test$y[i], sc$`Isolation forest`[i]), `Random forest` = auc_f(test$y[i], sc$`Baseline 2: Random forest`[i]))
-})
-iso_flat_auc <- auc_f(test$y, predict(iso_flat, xdf(test)))
-```
-
-```{r supplier-models, include=FALSE}
-# Supplier level: rank suppliers on what was known before 2025, then look at 2025
+# How much worse does the model get when one feature is shuffled?
+labels <- c(part = "Type of part", l_part_all = "Reports on this part, ever", l_part_12m = "Reports on this part, last 12 months", l_part_prev = "Reports on this part, the year before",
+            l_part_3m = "Reports on this part, last 3 months", l_part_severe = "Reports with a crash or fire", l_recalls = "Recalls of this part", months_since = "Months since the last report",
+            l_car_all = "Reports on this car, ever", l_car_12m = "Reports on this car, last 12 months", age = "Age of the car", age2 = "Age of the car, squared",
+            l_sibling_12m = "Same part, other model years", l_make_part_rate = "Same part, same brand", l_part_rate = "Same part, all cars")
 set.seed(SEED)
-sup_iso <- isolation.forest(as.data.frame(past[prof_cols]), ntrees = 500, sample_size = 256, ndim = 1, seed = SEED, nthreads = N_CORES)
-past <- past %>% mutate(iso = predict(sup_iso, as.data.frame(past[prof_cols])), lof = dbscan::lof(prof_x, minPts = 20))
-rf_by_supplier <- test %>% mutate(p = prob_rf(sc$`Baseline 2: Random forest`)) %>% group_by(supplier_id) %>% summarise(rf_rate = mean(p))
-sup <- inner_join(past, later, by = "supplier_id", suffix = c("_past", "_2025")) %>%
-  inner_join(rf_by_supplier, by = "supplier_id") %>% left_join(names_of, by = "supplier_id") %>%
-  mutate(problem = as.integer(z_2025 > 1.645))
+drivers <- tibble(feature = c("part", setdiff(kept, "age2"))) %>% mutate(loss = map_dbl(feature, function(v) {
+  cols <- if (v == "age") intersect(c("age", "age2"), names(test)) else v
+  mean(replicate(3, { d <- test; i <- sample(nrow(d)); d[cols] <- d[i, cols]; ap_test[[L]] - ap_f(d$y, score_logit(d)) })) })) %>% arrange(loss)
 
-# How many "problem suppliers" would luck alone create in 2025?
-rec25 <- filter(receipts, order_date >= TEST_FROM, supplier_id %in% sup$supplier_id)
-set.seed(SEED)
-luck <- replicate(B_BOOT, sum((rowsum(as.integer(runif(nrow(rec25)) < rec25$p_size), rec25$supplier_id)[sup$supplier_id, 1] -
-                                 sup$expected_2025) / sqrt(sup$variance_2025) > 1.645))
-
-sup_rank <- tribble(~Method, ~s,
-  "Baseline 1: Z score before 2025", sup$z_past, "Isolation forest on supplier profiles", sup$iso,
-  "Local Outlier Factor on supplier profiles", sup$lof, "Shrunken past failure rate", sup$shrunk_past)
-flag_top <- function(s) rank(-s, ties.method = "first") <= round(0.1 * length(s))
-sup_tab <- pmap_dfr(sup_rank, function(Method, s) {
-  h <- flag_top(s); r <- cor.test(s, sup$z_2025, method = "spearman", exact = FALSE)
-  tibble(Method = Method, `PR AUC` = ap_f(sup$problem, s), `ROC AUC` = auc_f(sup$problem, s), F1 = f1_f(sup$problem, h),
-         Precision = sum(h & sup$problem == 1) / sum(h), Recall = sum(h & sup$problem == 1) / sum(sup$problem),
-         `Rank correlation with 2025` = unname(r$estimate), `p-value` = pval(r$p.value))
-})
-
-# Predicted 2025 failure rate of each supplier, weighted by its 2025 deliveries
-rate_methods <- list("Same average for every supplier" = rep(avg_rate, nrow(sup)), "Supplier's own past rate" = sup$rate_past,
-                     "Shrunken past rate" = sup$shrunk_past, "Random forest" = sup$rf_rate)
-w25 <- sup$deliveries_2025; miss <- function(p, w = w25) sqrt(sum(w * (p - sup$rate_2025)^2) / sum(w))
-set.seed(SEED); resample <- replicate(B_BOOT, tabulate(sample.int(nrow(sup), replace = TRUE), nrow(sup)))
-rate_tab <- imap_dfr(rate_methods, function(p, m) {
-  gain <- apply(resample, 2, function(w) miss(rate_methods[[1]], w * w25) - miss(p, w * w25)); ci <- quantile(gain, c(0.025, 0.975))
-  tibble(Method = m, `Typical miss (RMSE, points)` = 100 * miss(p), `Gain vs. same average` = 100 * (miss(rate_methods[[1]]) - miss(p)),
-         `95% CI` = if (m == names(rate_methods)[1]) "—" else paste0("[", f(100 * ci[[1]], 2), ", ", f(100 * ci[[2]], 2), "]"),
-         `Better?` = if (m == names(rate_methods)[1]) "—" else if (ci[[1]] > 0) "Yes" else if (ci[[2]] < 0) "No (worse)" else "No")
-})
-
-# Sample size: the chance of catching a supplier that truly fails 2 or 3 times as often as average
-power_tab <- map_dfr(c(min(all_years$deliveries), median(all_years$deliveries), max(all_years$deliveries)), function(n) {
-  need <- qbinom(1 - 0.05 / nrow(all_years), n, avg_rate) + 1
-  tibble(`Deliveries from the supplier` = n, `High failures needed to flag it` = need,
-         `Chance to catch 2× the average` = pct(1 - pbinom(need - 1, n, 2 * avg_rate), 0),
-         `Chance to catch 3× the average` = pct(1 - pbinom(need - 1, n, 3 * avg_rate), 0))
-})
+# Is it only repeating last year? Scores by how much history a part has, and how honest the probabilities are
+test$p <- sc[[L]]; test$flag <- hit[[L]]
+history <- test %>% mutate(History = factor(case_when(part_12m > 0 ~ "Reported in the last 12 months", part_all > 0 ~ "Reported before, but not in the last 12 months", TRUE ~ "Never reported"),
+    levels = c("Reported in the last 12 months", "Reported before, but not in the last 12 months", "Never reported"))) %>%
+  group_by(History) %>% summarise(Rows = n(), `Failed in 2025` = mean(y), `PR AUC` = ap_f(y, p), `ROC AUC` = auc_f(y, p), .groups = "drop")
+calib <- test %>% mutate(bin = pmin(floor(p * 10), 9)) %>% group_by(bin) %>% summarise(said = mean(p), happened = mean(y), n = n())
+brier <- mean((test$p - test$y)^2)
 ```
 
-```{r budget-models, include=FALSE}
-# Does the plant_budget split (spending before 2025) match what plants bought in 2025?
-share25 <- receipts %>% filter(order_date >= TEST_FROM) %>% group_by(plant_id, part_category) %>%
-  summarise(s = sum(received_value_usd), .groups = "drop") %>% group_by(plant_id) %>% mutate(share_2025 = s / sum(s)) %>% ungroup()
-split_check <- budget %>% select(plant_id, part_category, spend_share) %>%
-  full_join(share25, by = c("plant_id", "part_category")) %>% filter(plant_id %in% share25$plant_id) %>%
-  mutate(across(c(spend_share, share_2025), ~ coalesce(.x, 0))) %>% group_by(plant_id) %>%
-  summarise(`plant_budget split` = sum(abs(spend_share - share_2025)) / 2, `Equal split over 24 parts` = sum(abs(1 / 24 - share_2025)) / 2)
-
-# Would buying only from the safest-looking suppliers have saved money in 2025?
-safest <- function(s) rank(s, ties.method = "first") <= nrow(sup) / 4
-picks <- list("Buy from every supplier" = rep(TRUE, nrow(sup)), "Safest quarter by Z score" = safest(sup$z_past),
-              "Safest quarter by isolation forest" = safest(sup$iso), "Safest quarter by shrunken past rate" = safest(sup$shrunk_past))
-rate_if <- function(keep, w) sum((w * sup$rejected_cost_2025)[keep]) / sum((w * sup$spend_2025)[keep])
-steer <- imap_dfr(picks, function(keep, m) {
-  b <- apply(resample, 2, function(w) rate_if(keep, w)); all_b <- apply(resample, 2, function(w) rate_if(picks[[1]], w))
-  s <- quantile(all_b - b, c(0.025, 0.975)); one <- rep(1, nrow(sup))
-  tibble(Strategy = m, rate = rate_if(keep, one), low = quantile(b, 0.025), high = quantile(b, 0.975),
-         saving = rate_if(picks[[1]], one) - rate, s_low = s[[1]], s_high = s[[2]])
-})
-steer_real <- any(steer$s_low[-1] > 0)
-
-# Reserve for rejected parts: what plants really lost per dollar, one value per plant and year
-plant_years <- receipts %>% filter(!is.na(order_date)) %>% group_by(plant_id, year = format(order_date, "%Y")) %>%
-  summarise(rate = sum(rejected_cost_usd) / sum(received_value_usd), .groups = "drop")
-reserve_mid <- median(plant_years$rate); reserve_high <- unname(quantile(plant_years$rate, 0.9))
-plant_now <- budget %>% filter(plant_id == params$plant) %>% mutate(amount = spend_share * params$budget)
-stopifnot(nrow(plant_now) > 0)
+```{r part-types, include=FALSE}
+# Which types of part fail, by type and per car
+by_part <- test %>% group_by(Part = as.character(part)) %>%
+  summarise(Predicted = mean(p), Actual = mean(y), `PR AUC` = ap_f(y, p), `ROC AUC` = auc_f(y, p), F1 = f1_f(y, flag), Reports = sum(next_12m), .groups = "drop") %>% arrange(desc(Actual))
+part_cor <- cor(by_part$Predicted, by_part$Actual, method = "spearman")
+# For each car with a failure in 2025: was the most-reported part among the model's first 1 or 3 guesses?
+overall_rank <- train %>% group_by(part) %>% summarise(r = mean(y)) %>% mutate(common = rank(-r)) %>% dplyr::select(part, common)
+per_car <- test %>% left_join(overall_rank, by = "part") %>% group_by(car) %>% filter(sum(next_12m) > 0) %>%
+  mutate(top = next_12m == max(next_12m), g_model = rank(-p, ties.method = "first"), g_last = rank(-part_12m - part_all / 1e6 + common / 1e9, ties.method = "first")) %>%
+  summarise(across(c(g_model, g_last, common), list(`1` = ~ any(top & .x <= 1), `3` = ~ any(top & .x <= 3))))
+topk <- tibble(Guess = c("Most common part overall", "Last year's most reported part", "Logistic model (BIC)"),
+               `First guess right` = c(mean(per_car$common_1), mean(per_car$g_last_1), mean(per_car$g_model_1)),
+               `Right within three guesses` = c(mean(per_car$common_3), mean(per_car$g_last_3), mean(per_car$g_model_3)))
+future$p <- score_logit(future)
+future_part <- future %>% group_by(part) %>% summarise(p = mean(p)) %>% arrange(p) %>% mutate(part = as.character(part))
+watch <- future %>% group_by(part) %>% arrange(desc(round(p, 2)), desc(part_12m)) %>% slice_head(n = 1) %>% ungroup() %>% arrange(desc(round(p, 2)), desc(part_12m))
 ```
+
+```{r first-version-limit, include=FALSE}
+# Why the purchasing data was replaced: even a "model" that is given the true failure rate of every order size
+# and delivery size cannot rank its high-failure deliveries well.
+oracle <- dbGetQuery(con, "
+WITH a AS (SELECT high_failure::INT AS y, avg(high_failure::INT) OVER (PARTITION BY qty_ordered, qty_received) AS s FROM read_parquet('data/receipts.parquet')),
+g AS (SELECT s, sum(y) AS tp, count(*) AS n FROM a GROUP BY s),
+w AS (SELECT tp, sum(tp) OVER (ORDER BY s DESC) AS ctp, sum(n) OVER (ORDER BY s DESC) AS cn, sum(tp) OVER () AS p FROM g)
+SELECT sum(tp / p * ctp / cn) AS best, (SELECT avg(y) FROM a) AS base FROM w")
+```
+
+```{r model-deviance, include=FALSE}
+# Drop-in-deviance (likelihood ratio) tests: LR = deviance(smaller model) - deviance(larger model), compared with a chi-square
+null_model <- glm(y ~ 1, binomial, train); part_model <- glm(y ~ part, binomial, train)
+lr_row <- function(label, small, big) {
+  lr <- deviance(small) - deviance(big); df <- df.residual(small) - df.residual(big)
+  tibble(Test = label, `Deviance, smaller model` = deviance(small), `Deviance, larger model` = deviance(big), `Drop in deviance (LR)` = lr, df = df,
+         `p-value` = pval(pchisq(lr, df, lower.tail = FALSE)), `BIC, smaller` = BIC(small), `BIC, larger` = BIC(big))
+}
+lr_models <- bind_rows(lr_row("Type of part vs. no features", null_model, part_model), lr_row("Chosen model vs. type of part only", part_model, logit),
+                       if (length(dropped)) lr_row("All features vs. chosen model", logit, full_model))
+d1 <- drop1(logit, test = "Chisq", k = log(nrow(train)))
+lr_terms <- tibble(term = rownames(d1), df = d1$Df, lr = d1$LRT, p = d1$`Pr(>Chi)`, bic = d1$AIC - d1$AIC[1])[-1, ] %>% arrange(desc(lr))
+mcfadden <- 1 - deviance(logit) / deviance(null_model)
+# Diagnostic likelihood ratios: how much a flag, or no flag, shifts the odds that a part fails
+diag_lr <- tab[2:4, ] %>% transmute(Model, `LR+ (when flagged)` = Recall / (1 - Specificity), `LR− (when not flagged)` = (1 - Recall) / Specificity)
+```
+
 
 Overview
 =====================================================================
 
-Row
+Row {data-height=300}
 ---------------------------------------------------------------------
 
-### Abstract {data-width=520}
+### {.no-title}
 
 ```{r page-style}
-# Global styling, placed inside a panel so it does not create an empty box
 htmltools::tags$style(htmltools::HTML("
   html, body { overflow-x: hidden; }
-  body { font-family: 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif; }
-  .chart-stage img { position: static !important; display: block; max-width: 100% !important;
-                     height: auto !important; margin: 0 auto 8px auto; }
-  .chart-stage p, .chart-stage li { max-width: 100%; overflow-wrap: break-word; }
-  .js-plotly-plot, .plotly, .html-widget { max-width: 100% !important; }
-  .navbar-brand { font-weight: 700; letter-spacing: 0.3px; }
-  .chart-title { background-color: #EAF1F8; color: #1F4E79; font-weight: 600; border-bottom: 2px solid #1F4E79; }
-  .chart-wrapper { border: 1px solid #D6E2EF; border-radius: 4px; margin-bottom: 10px; }
-  .chart-stage { overflow-x: auto; padding: 6px 10px; }
+  body { font-family: Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; background: #F3F2EE !important; color: #1C1C1A; }
+  #dashboard-container, .dashboard-row-wrapper { background: #F3F2EE; }
+  .navbar { background: #1C1C1A !important; border-bottom: 3px solid #D9622B; }
+  .navbar .navbar-brand { font-weight: 700; }
+  .navbar .nav-link.active, .navbar .active > .nav-link { color: #FFFFFF !important; box-shadow: inset 0 -3px 0 #D9622B; }
+  .chart-wrapper { background: #FDFDFB; border: 1px solid #E4E1D9; border-radius: 10px; margin-bottom: 12px; overflow: hidden; }
+  .chart-title { background: transparent; color: #1C1C1A; font-size: 17px; font-weight: 700; border: 0; padding: 14px 18px 4px 18px; }
+  .chart-stage { overflow-x: auto; padding: 6px 18px 12px 18px; }
+  .chart-notes { background: transparent; color: #6B6860; font-size: 13px; border: 0; padding: 4px 18px 12px 18px; }
+  .chart-stage p, .chart-stage li { overflow-wrap: break-word; }
   .chart-stage table { width: 100% !important; }
-  table caption { color: #1F4E79; font-weight: 600; caption-side: top; }
-  .callout { background: #EAF1F8; border-left: 4px solid #1F4E79; border-radius: 4px; padding: 8px 12px; margin: 4px 0 10px 0; }
-  .kpi-row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
-  .kpi { flex: 1 1 150px; background: #F4F8FC; border-top: 4px solid #1F4E79; border-radius: 4px; padding: 8px 12px; }
-  .kpi.good { border-top-color: #1F6E3A; } .kpi.bad { border-top-color: #9C2A2A; }
-  .kpi-label { font-size: 11px; color: #4A5A6A; text-transform: uppercase; letter-spacing: 0.5px; }
-  .kpi-value { font-size: 26px; font-weight: 700; color: #1F4E79; line-height: 1.2; }
-  .kpi-note { font-size: 12px; color: #4A5A6A; }
-  .verdict-yes { color: #1F6E3A; } .verdict-no { color: #9C2A2A; }
-  .dataTables_wrapper { width: 100% !important; }
-  table.dataTable td:first-child { white-space: nowrap; }
+  table caption { color: #6B6860; caption-side: top; }
+  .nav-tabs-custom .nav-tabs, .nav-tabs { border-bottom: 1px solid #E4E1D9; }
+  .nav-tabs .nav-link, .nav-tabs > li > a { color: #6B6860 !important; font-weight: 600; border: 0 !important; background: transparent !important; }
+  .nav-tabs .nav-link.active, .nav-tabs > li.active > a { color: #1C1C1A !important; box-shadow: inset 0 -3px 0 #D9622B; }
+  .callout { background: #F7E9E1; border-left: 4px solid #D9622B; border-radius: 6px; padding: 10px 14px; margin: 4px 0 10px 0; }
+  .kpi-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 4px 0 12px 0; }
+  .kpi { flex: 1 1 170px; background: #FFFFFF; border: 1px solid #E4E1D9; border-top: 3px solid #1C1C1A; border-radius: 8px; padding: 12px 16px; }
+  .kpi.good { border-top-color: #4B8F3A; } .kpi.accent { border-top-color: #D9622B; }
+  .kpi-label { font-size: 13px; color: #6B6860; } .kpi-value { font-size: 30px; font-weight: 700; line-height: 1.25; } .kpi-note { font-size: 13px; color: #6B6860; }
+  .hero h2 { font-weight: 700; margin: 6px 0; } .hero p { color: #55524B; max-width: 75ch; }
+  .verdict-yes { color: #3B7A2C; } .verdict-no { color: #B83A32; }
+  .chart-stage td { vertical-align: middle !important; }
+  .bar { background: #ECEAE4; border-radius: 4px; height: 8px; min-width: 70px; } .bar span { display: block; height: 8px; border-radius: 4px; background: #D9622B; }
+  .calc { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 10px; } .calc label { font-size: 13px; color: #6B6860; display: block; }
+  .calc input, .calc select { height: 42px; padding: 4px 10px; border: 1px solid #C9C5BA; border-radius: 6px; max-width: 100%; background: #FFFFFF; }
+  #calc-table td, #calc-table th { padding: 6px 8px; border-bottom: 1px solid #ECEAE4; } #calc-table .num { text-align: right; }
+  .dataTables_wrapper { width: 100% !important; } table.dataTable td:first-child { white-space: nowrap; }
+  .page-item.active .page-link { background: #1C1C1A !important; border-color: #1C1C1A !important; }
   @media (max-width: 767px) {
-    body { padding-top: 118px !important; }
+    body { padding-top: 90px !important; }
     .navbar .navbar-brand { white-space: normal; font-size: 16px; } .navbar-author { display: none; }
     .chart-wrapper { max-width: calc(100vw - 16px); min-width: 0; }
-    .chart-wrapper:has(.kpi-row), .chart-wrapper:has(.kpi-row) .chart-stage { height: auto !important; flex: none !important; }
-    .chart-wrapper:has(.kpi-row) .chart-shim { position: static !important; }
+    .chart-wrapper:has(.kpi-row), .chart-wrapper:has(.kpi-row) .chart-stage, .chart-wrapper:has(.calc), .chart-wrapper:has(.calc) .chart-stage { height: auto !important; flex: none !important; }
+    .chart-wrapper:has(.kpi-row) .chart-shim, .chart-wrapper:has(.calc) .chart-shim { position: static !important; }
   }
-  .calc { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 10px; }
-  .calc label { font-size: 12px; color: #4A5A6A; display: block; }
-  .calc input, .calc select { height: 40px; padding: 4px 8px; border: 1px solid #9DB4CB; border-radius: 4px; max-width: 100%; }
-  #calc-table td, #calc-table th { padding: 4px 8px; } #calc-table .num { text-align: right; }
-  #calc-table thead { background: #1F4E79; color: white; } #calc-table tr:nth-child(even) td { background: #F4F8FC; }
 "))
 ```
 
-We test whether unusual part manufacturers (suppliers) and their failure rates can be spotted before their parts arrive, and what that means for a plant's parts budget. The data covers `r comma(nrow(receipts))` deliveries from `r comma(nrow(all_years))` suppliers, 2022 to 2025.
+```{r overview-tiles}
+htmltools::div(class = "hero", htmltools::tags$h2("Which car parts will fail next?"),
+  htmltools::p("Using real owner complaints to the US safety agency NHTSA, we predict whether a part (say, the brakes on a 2018 Ford F-150) will be reported as failing in the next 12 months."))
+kpi_tiles(
+  tile("PR AUC", f(T_log$`PR AUC`), paste("No skill:", f(base_rate)), "accent"),
+  tile("ROC AUC", f(T_log$`ROC AUC`), "No skill: 0.50", "accent"),
+  tile("Failures caught", pct(T_log$Recall, 0), paste0("And ", pct(T_log$Precision, 0), " of its flags are right"), "accent"),
+  tile("Right part in 3 guesses", pct(topk$`Right within three guesses`[3], 0), "For cars with a failure in 2025", "accent"))
+```
 
-**Methods:** Isolation forest and Local Outlier Factor, compared with a Z-score baseline and a random forest classifier.
+Row
+---------------------------------------------------------------------
 
-**Key findings:**
+### Key findings {data-width=560}
 
-* **No sign that suppliers differ beyond chance.** Their failure rates vary by `r f(spread_real)` times what delivery sizes and luck predict (simulated p = `r pval(spread_p)`).
-* **The isolation forest barely beats no skill:** PR AUC `r f(T_iso$"PR AUC", 3)` vs. `r f(base_rate, 3)`. The random forest does better (`r f(T_rf$"PR AUC", 3)`), but only because of order size. Without it, it scores `r f(T_ns$"PR AUC", 3)`.
-* **Budget:** split by planned spending, keep about `r pct(reserve_high)` in reserve for rejects, and do not move money between suppliers on past failure rates.
+* **Part failures are predictable.** On 2025 data it never saw, a logistic model scores PR AUC `r f(T_log$"PR AUC")` against `r f(base_rate)` for no skill.
+* **Problems repeat.** Parts that owners reported last year tend to be reported again. A simple Z score of last year's reports already gets `r f(T_z$"PR AUC")`.
+* **More than one clue matters.** The model leans most on: `r tolower(paste(rev(unname(labels[drivers$feature]))[1:3], collapse = "; "))`.
+* **`r by_part$Part[1]`, `r by_part$Part[2]` and `r by_part$Part[3]`** are the types of part most often reported.
+* **The simple model is enough.** The random forest `r if (sig$"Significant?"[3] == "No") "scores about the same" else if (sig$"Significant?"[3] == "Yes") "scores slightly lower" else "scores slightly higher"` (`r f(T_rf$"PR AUC", 3)` against `r f(T_log$"PR AUC", 3)`).
 
-**The data is synthetic.** The generator draws rejected pieces at random, whoever the supplier is, so finding no supplier effect is the correct answer here. It says nothing about real suppliers.
+**A report is not a proven defect.** Owners write these complaints, and popular cars collect more of them.
 
-**Contents:** *Data* -> *Research Question* -> *Exploratory Analysis* -> *Metrics Guide* -> *Results* (three pages) -> *Conclusions* -> *References*.
-
-### The question {data-width=480}
+### At a glance: the model {data-width=440}
 
 ```{r overview-question}
-tribble(~Part, ~Answer,
-  "Question", "Can we detect or predict anomalies by part manufacturer and their failure rate, and how should a defined plant budget be split as a result?",
-  "Predicts", paste0("High-failure delivery: at least ", pct(LIMIT, 0), " of the pieces rejected (yes / no)"),
-  "Main method", "Isolation forest, with Local Outlier Factor as a second detector",
-  "Baseline 1", "Z score: how far an order is from the average",
-  "Baseline 2", "Random forest classification",
-  "Tested on", paste0(comma(nrow(test)), " orders placed in 2025, never used to build or tune a model"),
-  "Budget", paste0(usd(params$budget), " for one plant, from the plant_budget table. Any amount can be entered on the Budget page.")
-) %>% nice_kbl() %>% column_spec(1, bold = TRUE, width = "9em")
+tribble(~Item, ~Answer,
+  "Question", "Will owners report this part failing on this car in the next 12 months?",
+  "Data", paste0(comma(n_complaints), " complaints, ", comma(n_distinct(panel$car)), " cars (make, model, year), ", n_parts, " types of part"),
+  "Main model", "Logistic regression, features chosen with BIC",
+  "Baseline 1", "Z score of last year's reports",
+  "Baseline 2", "Random forest",
+  "Tested on", paste0(comma(nrow(test)), " car-part pairs in 2025")
+) %>% nice_kbl() %>% column_spec(1, bold = TRUE, width = "8em")
 ```
 
 Data
@@ -531,54 +476,36 @@ Data
 Row
 ---------------------------------------------------------------------
 
-### Where the data come from {data-width=440}
+### Where the data come from {data-width=480}
 
-**Sources**
+* **Failures (real):** complaints and recalls from NHTSA's public API, for 24 car brands and model years 2012 to 2022, up to `r format(AS_OF, "%B %d, %Y")`. No VINs or owner texts are stored.
+* **Budget split (synthetic):** the `plant_budget` table from MotherDuck, used only on the *Split a Budget* page.
+* **How R reads it:** DuckDB queries, through the `duckdb` package.
 
-* **Purchasing data:** synthetic orders, deliveries, invoices and ledger entries, cleaned in MotherDuck (bronze -> silver -> gold).
-* **Car plants, brands and models:** names from NHTSA's vPIC database.
+**Cleaning**
 
-**How R reads it:** the `duckdb` package. MotherDuck's documentation says its extension is not available for R on Windows, so on Windows the dashboard queries parquet copies of the gold tables. On Mac, Linux or WSL it connects to MotherDuck directly. This run used `r if (live) "the live connection" else "the parquet copies"`.
+* `r comma(n_listed - n_complaints)` duplicate listings removed: one complaint can be listed under several trims of the same car.
+* NHTSA's component names are grouped into `r n_parts` types of part. "Unknown or other", child seats and accessories are left out.
 
-**Cleaning:**
+**Split by time:** learn from 2017-2023 (`r comma(nrow(train))` rows), tune on 2024 (`r comma(nrow(valid))`), test on 2025 (`r comma(nrow(test))`).
 
-* An order's missing size (`r pct(mean(is.na(ml_raw$qty_ordered)))` of orders) or promised date (`r pct(mean(is.na(ml_raw$promised_days)))`) is replaced by the training median.
-* `r comma(nrow(receipts) - nrow(ml))` deliveries whose order has no valid date cannot be placed in time, so models leave them out.
-
-**Time split:** train on `r comma(nrow(train))` orders from 2022-23, tune on `r comma(nrow(valid))` from 2024, test on `r comma(nrow(test))` from 2025.
-
-### Data dictionary: what the models see {data-width=560}
+### Features {data-width=520}
 
 ```{r data-dictionary}
-tribble(~Column, ~Meaning,
-  "Order size", "Pieces ordered (log scale)",
-  "Unit price", "Price per piece in USD (log scale)",
-  "Promised delivery days", "Days between the order and the requested delivery",
-  "Order month", "1 to 12",
-  "Supplier's past deliveries", "Deliveries received from this supplier before the order date (log scale)",
-  "Past failure rates (4 columns)", paste0("High-failure rate of the supplier, brand, car model and plant before the order date, pulled towards the average as if each had ", K_SMOOTH, " more average deliveries"),
-  "Part category", "One of 24 kinds of part (random and isolation forest only)",
-  "Outcome: high failure", paste0("Yes if at least ", pct(LIMIT, 0), " of the delivered pieces were rejected. Never used as an input.")
-) %>% nice_kbl() %>% column_spec(1, bold = TRUE, width = "15em")
+tibble(Feature = unname(labels[c("part", X_num)]), `Kept by BIC?` = ifelse(c("part", X_num) %in% c("part", kept), "Yes", "No")) %>%
+  nice_kbl(caption = "One row = one type of part on one car. Features only use reports filed before the prediction date. Counts are on a log scale.") %>%
+  column_spec(1, bold = TRUE)
 ```
 
-Row {.tabset .tabset-fade data-height=830}
+Row {data-height=620}
 ---------------------------------------------------------------------
 
-### Preview: suppliers
+### Preview: the 2025 test data
 
-```{r preview-suppliers}
-all_years %>% left_join(names_of, by = "supplier_id") %>% arrange(desc(z)) %>%
-  transmute(ID = supplier_id, Supplier = supplier_name, Deliveries = deliveries, `High failures` = failures, Expected = round(expected, 1),
-            `Failure rate` = pct(rate), `Z score` = round(z, 2), `Spend (USD)` = usd(spend)) %>% paged_dt(8)
-```
-
-### Preview: deliveries
-
-```{r preview-deliveries}
-receipts %>% head(200) %>%
-  transmute(Delivery = receipt_id, Supplier = supplier_name, Plant = plant_name, Part = part_category, Ordered = as.character(order_date),
-            Received = qty_received, Rejected = qty_rejected, `High failure` = ifelse(high_failure, "Yes", "No"), `Unit price (USD)` = round(unit_price_usd, 2)) %>% paged_dt(8)
+```{r preview}
+set.seed(SEED)
+test %>% slice_sample(n = 300) %>% arrange(car, part) %>%
+  transmute(Car = car, Part = as.character(part), Age = age, `Reports, ever` = part_all, `Reports, last 12 months` = part_12m, Recalls = recalls, `Reports in 2025` = next_12m, Failed = ifelse(y == 1, "Yes", "No")) %>% paged_dt(8)
 ```
 
 Research Question
@@ -590,164 +517,107 @@ Row
 ### Our question
 
 ```{r question-table}
-tribble(~Question, ~`Features (what the model sees)`, ~Predicting, ~Baselines,
-  "Can we detect or predict anomalies by part manufacturer and their failure rate, and how should a defined plant budget be split as a result?",
-  "Order size, unit price, promised days, month, part category, the supplier's number of past deliveries, and past failure rates of the supplier, brand, car model and plant",
-  paste0("High-failure delivery (at least ", pct(LIMIT, 0), " rejected), then each supplier's 2025 failure rate"),
-  "1: Z score, distance from the average · 2: random forest classification"
-) %>% nice_kbl() %>% column_spec(1, bold = TRUE, width = "20em") %>% column_spec(2, width = "26em")
+tribble(~Question, ~Features, ~Predicting, ~Baselines,
+  "Can we predict which car parts will fail, and which types of part fail most?",
+  "Past reports on the part and the car, months since the last report, car age, recalls, and reports on the same part in related cars",
+  "Yes/no: at least one owner reports this part on this car in the next 12 months", "1: Z score of last year's reports · 2: random forest") %>%
+  nice_kbl() %>% column_spec(1, bold = TRUE, width = "18em")
 ```
 
 Row
 ---------------------------------------------------------------------
 
-### What the words mean here {data-width=500}
+### What the words mean {data-width=500}
 
-* **Part manufacturer** = the supplier that ships the part. vPIC's "manufacturer" is the car maker, which is the *plant* here.
-* **Failure** = pieces rejected on arrival. The data has nothing on parts failing later in a car.
-* **Detect** = notice after delivery. That needs no model: counting rejects is enough.
-* **Predict** = warn when the order is placed. This is the hard part, and what we test.
-* **Anomaly** = unlike most other orders. An unusual order is not automatically a bad one.
+* **Car** = one make, model and model year, such as Honda Accord 2016. Not one single vehicle.
+* **Part** = one of `r n_parts` types, such as brakes or steering.
+* **Failure** = at least one owner complaint names that part. NHTSA has not checked each one.
 
-### Assumptions to challenge {data-width=500}
+### Why not the purchasing data? {data-width=500}
 
-* **"Unusual means risky."** Isolation forests find rare combinations, such as very large orders. They only help if rare orders also fail more.
-* **"A supplier's past predicts its future."** Tested on the *Part Manufacturers* page.
-* **"`r pct(LIMIT, 0)` is the right cutoff."** It is a choice. 12 rejects in 250 pieces is 4.8% and does not count, while 1 in 20 is exactly 5% and does.
-* **"Avoiding bad suppliers saves money."** Tested on the *Budget* page.
+* The first version predicted rejected deliveries. That data is synthetic, and its rejects are drawn at random.
+* **No model can score well on it.** Even when given the true failure rate for every order size, the best possible PR AUC is `r f(oracle$best)`, against `r f(oracle$base)` for no skill.
+* So we changed the data, not just the model. The complaints name the part and the car, but not the company that made the part.
 
 Exploratory Analysis
 =====================================================================
 
-Row
+Row {data-height=460}
 ---------------------------------------------------------------------
 
-### Summary statistics per supplier {data-width=600}
+### Complaints per year {data-width=640}
 
-```{r eda-summary}
-stat <- function(x, fmt) tibble(Lowest = fmt(min(x)), Median = fmt(median(x)), Average = fmt(mean(x)), Highest = fmt(max(x)))
-bind_rows(
-  stat(all_years$deliveries, function(x) f(x, 0)) %>% mutate(Measure = "Deliveries", .before = 1),
-  stat(all_years$rate, pct) %>% mutate(Measure = "High-failure rate", .before = 1),
-  stat(all_years$unit_reject, function(x) pct(x, 2)) %>% mutate(Measure = "Share of pieces rejected", .before = 1),
-  stat(all_years$cost_rate, function(x) pct(x, 2)) %>% mutate(Measure = "Reject cost / spending", .before = 1),
-  stat(all_years$spend, usd) %>% mutate(Measure = "Spending, 2022-25", .before = 1)
-) %>% nice_kbl(caption = paste(comma(nrow(all_years)), "suppliers, all years"))
-```
-
-### Class balance {data-width=400}
-
-```{r eda-balance}
-ml %>% group_by(Split = factor(split, c("train", "valid", "test"), c("Train (2022-23)", "Tune (2024)", "Test (2025)"))) %>%
-  summarise(Orders = n(), `High failure` = sum(y), Share = pct(mean(y)), .groups = "drop") %>%
-  nice_kbl(caption = "High failures are rare, so accuracy alone is misleading")
-```
-
-Row {data-height=520}
----------------------------------------------------------------------
-
-### Plot 1: Deliveries per supplier {data-width=640}
-
-```{r eda-sizes}
-ggplot(all_years, aes(deliveries)) + geom_histogram(binwidth = 10, boundary = 0, fill = "#1F4E79", color = "white") +
-  geom_vline(xintercept = median(all_years$deliveries), linetype = "dashed", color = "#4A5A6A") +
-  labs(title = "Some suppliers have five times as many deliveries as others", subtitle = "Dashed line = median supplier", x = "Deliveries, 2022-25", y = "Suppliers") + theme_dash()
+```{r eda-years}
+plot_ly(years_n, x = ~year, y = ~n, type = "bar", marker = list(color = ifelse(years_n$year == max(years_n$year), "#E9B79F", ORANGE)), hovertemplate = "%{x}: %{y:,} complaints<extra></extra>") %>%
+  styled("Year filed", "Complaints", legend = FALSE)
 ```
 
 ### What it shows {data-width=360}
 
-* Suppliers have between `r min(all_years$deliveries)` and `r max(all_years$deliveries)` deliveries (median `r median(all_years$deliveries)`).
-* A raw failure rate means less for a small supplier: one bad delivery moves it by `r pct(1 / min(all_years$deliveries))` at the smallest and `r pct(1 / max(all_years$deliveries))` at the largest.
-* This is why we never rank suppliers by raw rate. See *How sample sizes were handled* on the *Anomaly Models* page.
+* Owners filed `r comma(n_complaints)` complaints about these cars. Later years include more model years, so totals grow.
+* `r max(years_n$year)` (light bar) ends on `r format(AS_OF, "%B %d")`.
 
-Row {data-height=520}
+Row {data-height=560}
 ---------------------------------------------------------------------
 
-### Plot 2: High failures by order size {data-width=640}
+### Reports by type of part {data-width=640}
 
-```{r eda-ordersize}
-size_rates <- receipts %>% filter(!is.na(qty_ordered)) %>% group_by(qty_ordered) %>% summarise(rate = mean(high_failure), n = n())
-ggplot(size_rates, aes(factor(qty_ordered), rate)) + geom_col(fill = "#1F4E79", width = 0.7) +
-  geom_text(aes(label = pct(rate)), vjust = -0.4, size = 3.4, color = "#1B2A3A") + scale_y_continuous(labels = percent, expand = expansion(c(0, 0.12))) +
-  labs(title = "Order size is the one clear pattern", x = "Pieces ordered", y = "High-failure deliveries") + theme_dash()
+```{r eda-parts}
+plot_ly(parts_n, x = ~n, y = ~fct_reorder(part, n), type = "bar", orientation = "h", marker = list(color = ORANGE), hovertemplate = "%{y}: %{x:,} reports<extra></extra>") %>%
+  styled("Reports, all years", "", legend = FALSE)
 ```
 
 ### What it shows {data-width=360}
 
-* The rate runs from `r pct(min(size_rates$rate))` (`r size_rates$qty_ordered[which.min(size_rates$rate)]` pieces) to `r pct(max(size_rates$rate))` (`r size_rates$qty_ordered[which.max(size_rates$rate)]` pieces).
-* **It comes from the `r pct(LIMIT, 0)` cutoff, not from part quality.** One reject in 10 pieces is 10%. In 250 pieces, 12 rejects is 4.8%, just under.
-* Every later page compares suppliers with what their own delivery sizes predict.
+* **`r parts_n$part[1]`** leads with `r pct(parts_n$n[1] / sum(parts_n$n), 0)` of all reports, then `r tolower(parts_n$part[2])` (`r pct(parts_n$n[2] / sum(parts_n$n), 0)`) and `r tolower(parts_n$part[3])` (`r pct(parts_n$n[3] / sum(parts_n$n), 0)`).
+* One complaint can name several parts, so it can count more than once.
 
-Row {data-height=520}
+Row {data-height=460}
 ---------------------------------------------------------------------
 
-### Plot 3: Funnel plot of suppliers (hover for names) {data-width=640}
+### Failure chance by car age {data-width=640}
 
-```{r eda-funnel}
-lim <- tibble(e = seq(min(all_years$expected), max(all_years$expected), length.out = 100), v = mean(all_years$variance / all_years$expected)) %>%
-  mutate(sd = sqrt(v / e))
-fun <- all_years %>% left_join(names_of, by = "supplier_id") %>%
-  mutate(ratio = failures / expected, tip = paste0(supplier_name, " (", supplier_id, ")<br>", failures, " high failures, ", f(expected, 1), " expected<br>", deliveries, " deliveries"))
-plot_ly() %>%
-  add_markers(data = fun, x = ~expected, y = ~ratio, text = ~tip, hoverinfo = "text", marker = list(color = "#1F4E79", size = 6, opacity = 0.5), name = "Supplier") %>%
-  add_lines(data = lim, x = ~e, y = ~1 + 1.96 * sd, line = list(color = "#5B9BD5", dash = "dash"), name = "95% limits", hoverinfo = "skip") %>%
-  add_lines(data = lim, x = ~e, y = ~pmax(0, 1 - 1.96 * sd), line = list(color = "#5B9BD5", dash = "dash"), showlegend = FALSE, hoverinfo = "skip") %>%
-  add_lines(data = lim, x = ~e, y = ~1 + 3.09 * sd, line = list(color = "#9C2A2A"), name = "99.8% limits", hoverinfo = "skip") %>%
-  add_lines(data = lim, x = ~e, y = ~pmax(0, 1 - 3.09 * sd), line = list(color = "#9C2A2A"), showlegend = FALSE, hoverinfo = "skip") %>%
-  layout(xaxis = list(title = "Failures expected from delivery sizes"), yaxis = list(title = "Actual / expected failures"),
-         legend = list(orientation = "h", y = -0.2), margin = list(t = 10)) %>% config(displayModeBar = FALSE)
+```{r eda-age}
+plot_ly(age_n, x = ~age, y = ~rate, color = ~part, colors = c(ORANGE, INK, AMBER, GREEN), type = "scatter", mode = "lines+markers", hovertemplate = "Age %{x}: %{y:.0%}<extra>%{fullData.name}</extra>") %>%
+  styled("Age of the car (years)", "Cars with a report in the next 12 months", pct_y = TRUE)
 ```
 
 ### What it shows {data-width=360}
 
-* 1 means exactly the failures its delivery sizes predict. The limits narrow as suppliers get bigger, which is how a funnel plot allows for sample size.
-* `r sum(abs(all_years$z) > 1.96)` of `r nrow(all_years)` suppliers (`r pct(mean(abs(all_years$z) > 1.96))`) fall outside the 95% limits. About 5% would by luck.
-* The overall spread is `r f(spread_real)` times what luck predicts (1 = pure luck, simulated range `r f(quantile(spread_sim, 0.025))` to `r f(quantile(spread_sim, 0.975))`).
+* For the `r tolower(age_top$part[1])`, the chance goes from `r pct(age_top$first[1], 0)` for the youngest cars to `r pct(age_top$last[1], 0)` for the oldest.
+* Older cars here also come from earlier years, when fewer complaints were filed. So age is not the only cause.
+* Shown: the four most reported parts, for ages with at least 100 cars.
 
-Row {data-height=520}
+Row {data-height=500}
 ---------------------------------------------------------------------
 
-### Plot 4: Clusters of supplier profiles {data-width=640}
+### Clusters: cars with similar problems {data-width=640}
 
 ```{r eda-clusters}
-cl_rate <- inner_join(tibble(supplier_id = past$supplier_id, cluster = km$cluster, z_past = past$z), later, by = "supplier_id") %>%
-  group_by(cluster) %>% summarise(n = n(), ratio25 = sum(failures) / sum(expected), z_past = mean(z_past)) %>% arrange(desc(z_past))
-as_tibble(pca$x[, 1:2]) %>% mutate(Cluster = factor(match(km$cluster, cl_rate$cluster))) %>%
-  ggplot(aes(PC1, PC2, color = Cluster, shape = Cluster)) + geom_point(alpha = 0.6, size = 1.8) + stat_ellipse(linewidth = 0.8, show.legend = FALSE) +
-  scale_color_manual(values = c("#9C2A2A", "#1F4E79", "#5B9BD5", "#7F8C8D", "#1F6E3A", "#B7791F")) +
-  labs(title = paste(best_k, "groups of suppliers, based on 2022-24"), subtitle = paste0("First two principal components (", pct(sum(summary(pca)$importance[2, 1:2]), 0), " of the variation)"),
-       x = "Component 1", y = "Component 2") + theme_dash()
+plot_ly(cl_points, x = ~PC1, y = ~PC2, color = ~Group, colors = c(ORANGE, INK, AMBER, GREEN, GREY, RED)[seq_along(levels(cl_points$Group))], text = ~car, type = "scatter", mode = "markers",
+        marker = list(size = 7, opacity = 0.65), hovertemplate = "%{text}<extra></extra>") %>% styled("Component 1", "Component 2") %>% layout(legend = list(y = -0.28), margin = list(b = 70))
 ```
 
 ### What it shows {data-width=360}
 
-* k-means on `r length(prof_cols)` supplier measures: `r paste(tolower(prof_labs), collapse = ", ")`.
-* The best split is `r best_k` groups, but the groups blur together (silhouette `r f(max(sil))`, where 1 means clearly separate and 0 means overlapping).
-* Cluster 1 (`r cl_rate$n[1]` suppliers) had more rejects than expected before 2025. **In 2025 it had `r f(cl_rate$ratio25[1])` times its expected failures, and cluster 2 had `r f(cl_rate$ratio25[2])`.** The "worse" group did not stay worse.
+* Each dot is a car with at least 50 reports, grouped by which parts owners complain about (k-means, `r cl_k` groups). Hover to see its name.
+* Groups are named after the part that stands out most.
+* The groups `r if (max(cl_sil) < 0.25) "overlap a lot" else if (max(cl_sil) < 0.5) "partly overlap" else "are clearly separate"` (silhouette `r f(max(cl_sil))`, where 1 is clearly separate).
 
-Row {data-height=690}
+Row {data-height=580}
 ---------------------------------------------------------------------
 
-### Plot 5: Reject cost by part and year {data-width=640}
+### Which parts fail, year by year {data-width=640}
 
-```{r eda-parts, fig.height=5.6}
-part_year <- receipts %>% filter(!is.na(order_date)) %>% group_by(part_category, year = format(order_date, "%Y")) %>%
-  summarise(cost = 1e6 * sum(rejected_cost_usd) / sum(received_value_usd), spend = sum(received_value_usd), .groups = "drop")
-ggplot(part_year, aes(year, fct_reorder(part_category, cost, mean), fill = cost)) + geom_tile(color = "white") +
-  geom_text(aes(label = comma(cost, 1), color = cost > 0.6 * max(cost)), size = 2.9, show.legend = FALSE) +
-  scale_color_manual(values = c(`FALSE` = "#1B2A3A", `TRUE` = "white")) + scale_fill_gradient(low = "#F4F8FC", high = "#1F4E79", labels = comma) +
-  labs(title = "Reject cost per $1,000,000 spent", x = NULL, y = NULL, fill = "USD") + theme_dash(11) + theme(panel.grid = element_blank())
+```{r eda-heat}
+plot_ly(x = colnames(heat), y = rownames(heat), z = heat, type = "heatmap", colorscale = list(c(0, "#FBF6F2"), c(0.5, "#EBA583"), c(1, "#A63F12")), colorbar = list(tickformat = ".0%", title = ""),
+        hovertemplate = "%{y}, %{x}: %{z:.1%} of reports<extra></extra>") %>% styled("Year filed", "", legend = FALSE)
 ```
 
 ### What it shows {data-width=360}
 
-```{r eda-parts-stat, include=FALSE}
-py <- part_year %>% select(part_category, year, cost) %>% pivot_wider(names_from = year, values_from = cost)
-py_cor <- cor(rowMeans(py[c("2022", "2023", "2024")]), py$`2025`, method = "spearman")
-```
-
-* Rejects cost `r usd(1e6 * sum(receipts$rejected_cost_usd) / sum(receipts$received_value_usd))` per $1,000,000 spent on average.
-* A part that is costly one year is not reliably costly the next. The rank correlation between 2022-24 and 2025 is `r f(py_cor)` across 24 parts.
+* Each column shows how one year's reports are split over the `r n_parts` part types.
+* `r heat_up$part` grew the most, from `r pct(heat_up$from, 0)` of reports in `r heat_first` to `r pct(heat_up$to, 0)` in `r heat_last`. `r heat_down$part` shrank the most (`r pct(heat_down$from, 0)` to `r pct(heat_down$to, 0)`).
 
 Metrics Guide
 =====================================================================
@@ -758,73 +628,52 @@ Row
 ### Every metric in one place
 
 ```{r metrics-table}
-tribble(~Metric, ~Formula, ~`What it tells you`, ~Better,
-  "PR AUC (average precision)", "Σ (Rₖ − Rₖ₋₁) · Pₖ", paste0("How well the model ranks high failures first. No skill = the share of high failures, ", f(base_rate, 3), " here. Our key metric, because failures are rare."), "Higher",
-  "ROC AUC", "P(score of a failure > score of a normal delivery)", "0.5 = no skill, 1 = perfect. Can look flattering when failures are rare.", "Higher",
-  "F1", "2 · Precision · Recall / (Precision + Recall)", paste0("Balances precision and recall at one cutoff. Flagging everything already gives ", f(tab$F1[1], 3), "."), "Higher",
-  "Precision", "TP / (TP + FP)", "Of the flagged deliveries, how many really failed.", "Higher",
-  "Recall (sensitivity)", "TP / (TP + FN)", "Of the real failures, how many were flagged.", "Higher",
-  "Specificity", "TN / (TN + FP)", "Of the normal deliveries, how many were left alone.", "Higher",
-  "Balanced accuracy", "(Recall + Specificity) / 2", "Accuracy that counts both classes equally. 0.5 = coin flip.", "Higher",
-  "Accuracy", "(TP + TN) / n", paste0("Misleading here: never flagging anything scores ", pct(1 - base_rate), "."), "Higher",
-  "Cohen's kappa", "(agreement − chance agreement) / (1 − chance agreement)", "Agreement beyond luck. 0 = luck, 1 = perfect.", "Higher",
-  "RMSE", "√ mean (predicted rate − actual rate)²", "Typical miss when predicting a supplier's failure rate, in percentage points.", "Lower",
-  "Anomaly score", "2^(−average depth / expected depth)", "Isolation forest: few random splits needed to isolate an order = high score.", "—",
-  "LOF score", "Neighbours' density / own density", "Local Outlier Factor: about 1 = as crowded as its neighbours, well above 1 = isolated. It is a model, not an accuracy metric, so we judge it with the metrics above.", "—"
+tribble(~Metric, ~Formula, ~`What it tells you`, ~`No skill`,
+  "PR AUC", "Σ (Rₖ − Rₖ₋₁) · Pₖ", "How well the model puts real failures at the top of its list. Our key metric.", f(base_rate),
+  "ROC AUC", "P(score of a failure > score of a non-failure)", "Chance of ranking a random failure above a random non-failure.", "0.50",
+  "F1", "2 · Precision · Recall / (Precision + Recall)", "Balances the next two at one cutoff.", f(T_none$F1),
+  "Precision", "TP / (TP + FP)", "Of the flagged parts, how many failed.", f(base_rate),
+  "Recall (sensitivity)", "TP / (TP + FN)", "Of the parts that failed, how many were flagged.", "—",
+  "Specificity", "TN / (TN + FP)", "Of the parts that did not fail, how many were left alone.", "—",
+  "Balanced accuracy", "(Recall + Specificity) / 2", "Accuracy that counts both classes equally.", "0.50",
+  "Kappa", "(agreement − chance agreement) / (1 − chance agreement)", "Agreement beyond luck.", "0.00",
+  "Drop in deviance (LR statistic)", "deviance(smaller) − deviance(larger)", "How much better a larger logistic model fits. Compared with a chi-square distribution.", "—",
+  "LR+ and LR−", "Recall / (1 − Specificity) and (1 − Recall) / Specificity", "How many times a flag raises, or no flag lowers, the odds of failure.", "1.00",
+  "BIC", "deviance + (number of parameters) · ln(n)", "Fit with a penalty for every extra feature. Lower is better.", "—"
 ) %>% nice_kbl() %>% column_spec(1, bold = TRUE, width = "13em")
 ```
 
-Row
----------------------------------------------------------------------
+> PR AUC has no fixed pass mark. It must be compared with the no-skill value, which is the share of failures (Saito & Rehmsmeier, 2015).
 
-### The two baselines
-
-* **No skill:** flag everything, or guess at random.
-* **Baseline 1, Z score:** (value − average) / standard deviation for each column, scored by the largest one. An isolation forest also looks for distance from the norm, so it should beat this simple version.
-* **Baseline 2, random forest:** it learns from past labels, which the isolation forest never sees. If labels are available, this is the bar to reach.
-
-### Is an improvement real, or luck?
-
-* We resample whole suppliers `r comma(B_BOOT)` times and recompute the PR AUC gain each time. The middle 95% is the confidence interval (CI).
-* **CI entirely above 0 -> the gain is statistically significant.** CI includes 0 -> it could be luck.
-* For ROC AUC we use DeLong's test for two models scoring the same orders.
-* **Significant is not the same as useful.** With `r comma(nrow(test))` test orders, even a tiny gain can be significant.
-
-Anomaly Models {data-navmenu="Results"}
+Will a Part Fail? {data-navmenu="Results"}
 =====================================================================
 
-Row {data-height=290}
+Row {data-height=300}
 ---------------------------------------------------------------------
 
 ### At a glance {data-width=640}
 
-```{r models-glance}
-kpi_tiles(
-  tile("Isolation forest PR AUC", f(T_iso$`PR AUC`, 3), paste("No skill:", f(base_rate, 3)), "bad"),
-  tile("Z score PR AUC", f(T_z$`PR AUC`, 3), "Baseline 1"),
-  tile("Random forest PR AUC", f(T_rf$`PR AUC`, 3), "Baseline 2"),
-  tile("Random forest without order size", f(T_ns$`PR AUC`, 3), "Back to no skill", "bad"))
+```{r fail-glance}
+kpi_tiles(tile("Logistic model PR AUC", f(T_log$`PR AUC`, 3), "Main model", "accent"), tile("Random forest PR AUC", f(T_rf$`PR AUC`, 3), "Baseline 2"),
+          tile("Z score PR AUC", f(T_z$`PR AUC`, 3), "Baseline 1"), tile("No skill PR AUC", f(base_rate, 3), "Share of failures"))
 ```
 
-<div class="callout">**Answer.** Not usefully. The isolation forest reaches a PR AUC of `r f(T_iso$"PR AUC", 3)` where no skill scores `r f(base_rate, 3)`. Of every 100 deliveries it flags, about `r round(100 * T_iso$Precision)` fail, against `r round(100 * base_rate)` in 100 overall. Without order size, the random forest is back at no skill and the isolation forest keeps an edge of only `r f(sig$Gain[6], 3)`, too small to act on. What the models mostly see is the `r pct(LIMIT, 0)` cutoff effect, not the supplier.</div>
+<div class="callout">**Answer.** Yes. The model catches `r pct(T_log$Recall, 0)` of the parts that failed in 2025, and `r pct(T_log$Precision, 0)` of its flags are right. Every overall metric in the scorecard below is at least `r f(floor(worst * 100) / 100)`. Rare parts score lower: `r tolower(by_part$Part[which.min(by_part$"PR AUC")])` get a PR AUC of `r f(min(by_part$"PR AUC"))`.</div>
 
 ### In plain terms {data-width=360}
 
-* **Asked:** when an order is placed, can we tell it will arrive with `r pct(LIMIT, 0)` or more rejected?
-* **No skill:** the isolation forest `r beat_txt(sig[1, ])`, by `r f(sig$Gain[1], 3)`.
-* **Baseline 1 (Z score):** it `r beat_txt(sig[2, ])`, by `r f(sig$Gain[2], 3)`.
-* **Baseline 2 (random forest):** it `r beat_txt(sig[3, ])`.
-* **LOF vs. Z score:** LOF `r beat_txt(sig[4, ])`.
-* **Isolation forest without order size:** against no skill, it `r beat_txt(sig[6, ])`, but by only `r f(sig$Gain[6], 3)`.
+* **No skill:** the logistic model `r beat_txt(sig[1, ])`, by `r f(sig$Gain[1])`.
+* **Baseline 1 (Z score):** it `r beat_txt(sig[2, ])`, by `r f(sig$Gain[2])`.
+* **Baseline 2 (random forest):** it `r beat_txt(sig[3, ])`. Difference: `r f(sig$Gain[3], 3)`.
 
 Row
 ---------------------------------------------------------------------
 
-### Scorecard: 2025 orders the models never saw (best value in each column highlighted)
+### Scorecard: 2025, never seen by the models (best model highlighted)
 
-```{r models-scorecard}
-scorecard(tab %>% select(-TP, -FP, -FN, -TN), higher = c("PR AUC", "ROC AUC", "F1", "Precision", "Balanced accuracy", "Kappa"),
-          caption = "Cutoffs maximise F1 on 2024 orders. Recall, specificity and accuracy are not highlighted: flagging everything, or nothing, wins them.")
+```{r fail-scorecard}
+scorecard(tab %>% dplyr::select(-TP, -FP, -FN, -TN) %>% filter(Model != T_none$Model), higher = names(tab)[2:10],
+          caption = paste0("No skill: PR AUC and precision ", f(base_rate), ", ROC AUC 0.50, F1 ", f(T_none$F1), ", Kappa 0. Cutoffs were chosen on 2024."))
 ```
 
 Row
@@ -832,246 +681,220 @@ Row
 
 ### Is the improvement real?
 
-```{r models-significance}
-sig_kbl(sig, "Metric: PR AUC. Bootstrap by supplier.")
+```{r fail-significance}
+sig_kbl(sig, "PR AUC, bootstrap over car models. An interval above 0 means the gain is significant.")
 ```
 
-Row
+DeLong treats every row as independent, so its p-values are too small. Go by the PR AUC interval, which keeps each car model together.
+
+Row {data-height=470}
 ---------------------------------------------------------------------
 
-### Precision-recall curves
+### Precision-recall curve
 
-```{r models-pr}
-curve_models <- c("Baseline 1: Z score", "Baseline 2: Random forest", "Isolation forest", "Local Outlier Factor")
-curve_cols <- setNames(c("#B7791F", "#5B9BD5", "#1F4E79", "#7F8C8D"), curve_models)
-map_dfr(curve_models, ~ pr_points(test$y, sc[[.x]]) %>% filter(recall > 0.02) %>% mutate(Model = .x)) %>%
-  ggplot(aes(recall, precision, color = Model)) + geom_hline(yintercept = base_rate, linetype = "dashed", color = "#1B2A3A") + geom_line(linewidth = 0.9) +
-  scale_color_manual(values = curve_cols) + coord_cartesian(ylim = c(0, 0.25)) +
-  labs(title = "Precision-recall, 2025 orders", subtitle = "Higher = better; dashed = no skill. The first 2% of recall is cut off as noise.", x = "Recall", y = "Precision", color = NULL) +
-  theme_dash() + guides(color = guide_legend(ncol = 2))
+```{r fail-pr}
+line_cols <- c("Baseline 1: Z score" = AMBER, "Baseline 2: Random forest" = INK, "Logistic model (BIC)" = ORANGE)
+thin <- function(d, n = 400) d[unique(round(seq(1, nrow(d), length.out = min(n, nrow(d))))), ]
+pr_d <- imap_dfr(sc, ~ pr_points(test$y, .x) %>% filter(recall > 0.01) %>% thin() %>% mutate(Model = .y))
+plot_ly(pr_d, x = ~recall, y = ~precision, color = ~Model, colors = line_cols, type = "scatter", mode = "lines", hovertemplate = "Recall %{x:.0%}, precision %{y:.0%}<extra>%{fullData.name}</extra>") %>%
+  styled("Recall", "Precision", pct_y = TRUE, shapes = list(list(type = "line", x0 = 0, x1 = 1, y0 = base_rate, y1 = base_rate, line = list(dash = "dash", color = GREY))))
 ```
 
-### ROC curves
+> Dashed line = no skill. Higher is better.
 
-```{r models-roc}
-map_dfr(curve_models, function(m) { r <- pROC::roc(test$y, sc[[m]], levels = c(0, 1), direction = "<", quiet = TRUE)
-  tibble(Model = m, FPR = rev(1 - r$specificities), TPR = rev(r$sensitivities)) }) %>%
-  ggplot(aes(FPR, TPR, color = Model)) + geom_abline(linetype = "dashed", color = "#1B2A3A") + geom_line(linewidth = 0.9) +
-  scale_color_manual(values = curve_cols) +
-  labs(title = "ROC curves, 2025 orders", subtitle = "Closer to the top-left = better; diagonal = no skill", x = "False-positive rate (1 − specificity)", y = "Recall", color = NULL) +
-  theme_dash() + guides(color = guide_legend(ncol = 2))
+### ROC curve
+
+```{r fail-roc}
+roc_d <- imap_dfr(sc, function(s, m) { r <- pROC::roc(test$y, s, levels = c(0, 1), direction = "<", quiet = TRUE)
+  tibble(FPR = rev(1 - r$specificities), TPR = rev(r$sensitivities)) %>% thin() %>% mutate(Model = m) })
+plot_ly(roc_d, x = ~FPR, y = ~TPR, color = ~Model, colors = line_cols, type = "scatter", mode = "lines", hovertemplate = "False alarms %{x:.0%}, recall %{y:.0%}<extra>%{fullData.name}</extra>") %>%
+  styled("False-positive rate", "Recall", pct_y = TRUE, shapes = list(list(type = "line", x0 = 0, x1 = 1, y0 = 0, y1 = 1, line = list(dash = "dash", color = GREY))))
 ```
 
-Row {.tabset .tabset-fade data-height=740}
+> Dashed line = no skill. Closer to the top left is better.
+
+Row {data-height=430}
 ---------------------------------------------------------------------
 
-### Anomaly score distributions
+### Confusion matrix: Z score
 
-```{r models-distribution, fig.width=10, fig.height=4.2}
-map_dfr(c("Isolation forest", "Local Outlier Factor", "Baseline 1: Z score"), ~ tibble(Model = .x, score = sc[[.x]], cut = cut[[.x]],
-    Delivery = ifelse(test$y == 1, "High failure", "Normal"))) %>%
-  group_by(Model) %>% filter(score <= quantile(score, 0.995)) %>% ungroup() %>%
-  ggplot(aes(score, fill = Delivery, color = Delivery)) + geom_density(alpha = 0.35) + geom_vline(aes(xintercept = cut), linetype = "dashed", color = "#1B2A3A") +
-  facet_wrap(~ Model, scales = "free") + scale_fill_manual(values = c("#9C2A2A", "#5B9BD5")) + scale_color_manual(values = c("#9C2A2A", "#1F4E79")) +
-  labs(title = "High failures do not look unusual", subtitle = "The two shapes overlap almost completely. Dashed = cutoff; everything to the right is flagged.", x = "Anomaly score", y = "Density", fill = NULL, color = NULL) + theme_dash()
+```{r cm-z}
+cm_plot(test$y, hit[[1]])
 ```
 
-### Confusion matrices
+### Confusion matrix: random forest
 
-```{r models-confusion, fig.width=10, fig.height=6.4}
-grid.arrange(grobs = map(curve_models, ~ cm_plot(test$y, hit[[.x]], .x)), ncol = 2)
+```{r cm-rf}
+cm_plot(test$y, hit[[2]])
 ```
 
-### Tuning: ntry and mtry
+### Confusion matrix: logistic model
 
-* **Isolation forest:** `ntry` does nothing with ordinary random splits. It only counts when splits are chosen by gain (`prob_pick_pooled_gain`), so we tried both. The best setting was `r if (iso_best$guided == 1) paste0("guided splits with ntry = ", iso_best$ntry) else "random splits"` with a sample size of `r comma(iso_best$sample_size)`.
-* **Random forest:** `mtry` = `r rf_mtry`, by out-of-bag ROC AUC (tested with 200 trees; the final forest has `r rf$ntree`).
-
-```{r models-tuning, fig.width=10, fig.height=4}
-rand <- filter(iso_grid, guided == 0) %>% mutate(size = factor(sample_size))
-oob <- tibble(trees = seq_len(rf$ntree), `High failure` = rf$err.rate[, "Yes"], Normal = rf$err.rate[, "No"]) %>% mutate(Balanced = (`High failure` + Normal) / 2)
-grid.arrange(
-  filter(iso_grid, guided == 1) %>% mutate(size = factor(sample_size)) %>%
-    ggplot(aes(ntry, pr_auc, color = size)) + geom_line() + geom_point() +
-    geom_point(data = rand, aes(x = 0), shape = 17, size = 3) + geom_hline(yintercept = mean(valid$y), linetype = "dashed") +
-    scale_color_manual(values = c("#9DC3E6", "#5B9BD5", "#1F4E79")) + scale_x_continuous(breaks = c(0, 1, 3, 5, 10), labels = c("random", 1, 3, 5, 10)) +
-    labs(title = "Isolation forest: ntry", subtitle = "Triangles = random splits; dashed = no skill", x = "ntry (columns tried per split)", y = "PR AUC on 2024", color = "Sample size") + theme_dash(10),
-  ggplot(rf_grid, aes(mtry, oob_auc)) + geom_line(color = "#1F4E79") + geom_point(color = "#1F4E79") +
-    scale_x_continuous(breaks = rf_grid$mtry) +
-    labs(title = "Random forest: mtry", subtitle = paste("Best:", rf_mtry), x = "mtry (columns tried per split)", y = "Out-of-bag ROC AUC") + theme_dash(10),
-  ggplot(oob, aes(trees, Balanced)) + geom_line(color = "#1F4E79") +
-    labs(title = "Random forest: number of trees", subtitle = "Flat = enough trees", x = "Trees", y = "Out-of-bag balanced error") + theme_dash(10), ncol = 3)
+```{r cm-logit}
+cm_plot(test$y, hit[[3]])
 ```
 
-### How sample sizes were handled
+Row {.tabset .tabset-fade data-height=700}
+---------------------------------------------------------------------
 
-```{r models-samplesize}
-tribble(~Problem, ~`What we did`, ~Where,
-  "Suppliers have very different numbers of deliveries", "Each supplier gets the same total weight when the isolation forest draws its samples, so large suppliers do not define what is normal", "Isolation forest",
-  "Small suppliers have shaky failure rates", paste0("Rates are pulled towards the average, as if every supplier had ", K_SMOOTH, " more average deliveries"), "All models, supplier ranking",
-  "Suppliers ship in different sizes", "Failures are compared with the number expected from each supplier's own delivery sizes", "Z score per supplier, funnel plot",
-  "High failures are rare", paste0("Every tree sees ", comma(n_yes), " normal and ", comma(n_yes), " high-failure deliveries"), "Random forest",
-  "Deliveries from one supplier are not independent", "The bootstrap resamples whole suppliers, not single deliveries", "Confidence intervals",
-  "One order can have several deliveries", "The unit is one delivery of one order line, and its failure is judged on the pieces received", "All models"
-) %>% nice_kbl() %>% column_spec(1, bold = TRUE)
-band_tab %>% nice_kbl(caption = "ROC AUC on 2025 orders, by how many past deliveries the supplier had")
+### Likelihood ratio tests
+
+```{r lr-models}
+lr_models %>% mutate(across(where(is.numeric) & !df, ~ comma(.x, 0.1))) %>% nice_kbl(caption = "Drop-in-deviance tests between nested models")
 ```
 
-Neither model works clearly better for suppliers with a longer history. Giving every *delivery* equal weight instead of every *supplier* changes the isolation forest's ROC AUC from `r f(T_iso$"ROC AUC", 3)` to `r f(iso_flat_auc, 3)`, so the weighting is not what limits it.
+These p-values are optimistic. Rows about the same car are related, and the features were chosen on this same data. The 2025 test above is the fairer check.
 
-### Inside the random forest
+### Each feature tested
 
-```{r models-importance, fig.width=10, fig.height=4.2}
-ggplot(rf_imp, aes(MeanDecreaseAccuracy, fct_inorder(x_lab[Variable]))) + geom_col(fill = "#1F4E79", width = 0.7) + geom_vline(xintercept = 0, color = "#1B2A3A") +
-  labs(title = "Order size carries the model", subtitle = "Accuracy lost when a column is scrambled (scaled). Zero or below = no use.", x = "Importance", y = NULL) + theme_dash()
+```{r lr-terms}
+lr_terms %>% transmute(`Feature removed` = unname(labels[term]), df, `Drop in deviance (LR)` = comma(lr, 0.1), `p-value` = pval(p), `BIC change if removed` = paste0("+", comma(bic, 0.1))) %>%
+  nice_kbl(caption = paste0("Each feature tested on its own, given all the others. McFadden's R² of the chosen model: ", f(mcfadden)))
 ```
 
-The past failure rates of the supplier, brand, car model and plant sit around or below zero.
+### LR+ and LR−
 
-Part Manufacturers {data-navmenu="Results"}
+```{r lr-diagnostic}
+diag_lr %>% nice_kbl(caption = "Diagnostic likelihood ratios on 2025. LR+ above 1 and LR− below 1 mean the flag carries information.", digits = 2)
+```
+
+When the logistic model flags a part, the odds that it fails are `r f(diag_lr[[2]][3], 1)` times higher than before. When it does not, they are multiplied by `r f(diag_lr[[3]][3])`.
+
+### What drives it
+
+```{r fail-drivers}
+plot_ly(drivers, x = ~loss, y = ~fct_inorder(unname(labels[feature])), type = "bar", orientation = "h", marker = list(color = ORANGE), hovertemplate = "%{y}: %{x:.3f}<extra></extra>") %>%
+  styled("PR AUC lost when this feature is shuffled", "", legend = FALSE)
+```
+
+### Tuning
+
+```{r fail-tuning}
+subplot(plot_ly(rf_grid, x = ~mtry, y = ~pr_auc, type = "scatter", mode = "lines+markers", line = list(color = ORANGE), marker = list(color = ORANGE, size = 8), hovertemplate = "mtry %{x}: %{y:.4f}<extra></extra>") %>% styled("mtry (features tried per split)", "PR AUC on 2024", legend = FALSE),
+        plot_ly(tree_grid, x = ~trees, y = ~pr_auc, type = "scatter", mode = "lines+markers", line = list(color = INK), marker = list(color = INK, size = 8), hovertemplate = "%{x} trees: %{y:.4f}<extra></extra>") %>% styled("Number of trees", "", legend = FALSE),
+        titleX = TRUE, titleY = TRUE, margin = 0.06)
+```
+
+> Random forest: best mtry = `r rf_mtry`, and the curve is flat by 400 trees. Logistic model: BIC removed `r if (length(dropped)) paste(tolower(unname(labels[dropped])), collapse = ", ") else "nothing"`.
+
+### Sample sizes
+
+```{r fail-history}
+history %>% mutate(`Failed in 2025` = pct(`Failed in 2025`)) %>% nice_kbl(caption = "How well the logistic model ranks parts, by how much history they have")
+```
+
+* **Cars have very different numbers of reports.** Counts are on a log scale, so popular cars do not dominate.
+* **Rows about the same car are related.** The bootstrap resamples whole car models, not rows.
+* **Parts with no history are harder.** For a part never reported before, PR AUC is `r f(history[["PR AUC"]][3])` where no skill is `r f(mean(test$y[test$part_all == 0]))`.
+
+### Are the percentages honest?
+
+```{r fail-calibration}
+plot_ly(calib, x = ~said, y = ~happened, type = "scatter", mode = "lines+markers", line = list(color = ORANGE), marker = list(color = ORANGE, size = 10), text = ~comma(n), hovertemplate = "Predicted %{x:.0%}, happened %{y:.0%} (%{text} rows)<extra></extra>") %>%
+  styled("Predicted chance", "Actually failed in 2025", pct_y = TRUE, legend = FALSE, shapes = list(list(type = "line", x0 = 0, x1 = 1, y0 = 0, y1 = 1, line = list(dash = "dash", color = GREY))))
+```
+
+> On the dashed line, a predicted 70% chance comes true 70% of the time.
+
+Which Parts Fail? {data-navmenu="Results"}
 =====================================================================
 
-Row {data-height=290}
+Row {data-height=300}
 ---------------------------------------------------------------------
 
 ### At a glance {data-width=640}
 
-```{r suppliers-glance}
-kpi_tiles(
-  tile("Problem suppliers in 2025", sum(sup$problem), paste0("Luck alone gives ", quantile(luck, 0.025), " to ", quantile(luck, 0.975))),
-  tile("Spread between suppliers", paste0(f(spread_real), "×"), paste("1 = pure luck; p =", pval(spread_p))),
-  tile("Past vs. 2025", f(sup_tab$`Rank correlation with 2025`[1], 2), paste("Rank correlation; p =", sup_tab$`p-value`[1]), "bad"))
+```{r parts-glance}
+kpi_tiles(tile("Most often reported", by_part$Part[1], paste0("On ", pct(by_part$Actual[1], 0), " of cars in 2025"), "accent"),
+          tile("Least often reported", by_part$Part[nrow(by_part)], paste0("On ", pct(by_part$Actual[nrow(by_part)], 0), " of cars in 2025")),
+          tile("First guess right", pct(topk$`First guess right`[3], 0), "Names the car's most reported part", "accent"))
 ```
 
-<div class="callout">**Answer.** `r if (spread_p > 0.05) "We find no evidence that any supplier is truly worse than another." else "Suppliers differ more than luck explains."` `r sum(sup$problem)` suppliers did worse than their delivery sizes predict in 2025, and luck alone would produce about `r median(luck)`. Suppliers that looked bad before 2025 were not the ones that did badly in 2025.</div>
+<div class="callout">**Answer.** The model gets the order of the `r n_parts` part types almost right (rank correlation `r f(part_cor)`). For a car with a failure in 2025, its three best guesses include the most reported part `r pct(topk$"Right within three guesses"[3], 0)` of the time.</div>
 
-### In plain terms {data-width=360}
+### Guessing the part {data-width=360}
 
-* **Problem supplier** = failures in 2025 more than 1.645 standard deviations above what its delivery sizes predict.
-* **Method:** rank `r nrow(sup)` suppliers on 2022-24 data only, flag the top 10%, then check 2025.
-* **Missing evidence is not proof of equality.** With this many deliveries we could miss a supplier that fails twice as often. See the *Sample size* tab.
+```{r parts-topk}
+topk %>% mutate(across(-Guess, ~ pct(.x, 0))) %>% nice_kbl(caption = paste(comma(nrow(per_car)), "cars with a failure in 2025"))
+```
+
+Row {data-height=820}
+---------------------------------------------------------------------
+
+### Predicted vs. actual, 2025 {data-width=560}
+
+```{r parts-compare}
+bp <- by_part %>% mutate(Part = fct_reorder(Part, Actual))
+plot_ly(bp, y = ~Part) %>% add_segments(x = ~Predicted, xend = ~Actual, yend = ~Part, line = list(color = "#D8D4C9", width = 4), showlegend = FALSE, hoverinfo = "skip") %>%
+  add_markers(x = ~Predicted, name = "Predicted", marker = list(color = INK, size = 11), hovertemplate = "%{y}: %{x:.0%} predicted<extra></extra>") %>%
+  add_markers(x = ~Actual, name = "Actual", marker = list(color = ORANGE, size = 11), hovertemplate = "%{y}: %{x:.0%} actual<extra></extra>") %>%
+  styled("Cars with a report on this part", "") %>% layout(xaxis = list(tickformat = ".0%"))
+```
+
+### Watchlist: the most at-risk car for each part {data-width=440}
+
+```{r parts-watch}
+watch %>% transmute(Car = nice_car(car), Part = as.character(part), `Reports, last 12 months` = part_12m, ` ` = paste0("<div class='bar'><span style='width:", round(100 * p), "%'></span></div>"), Chance = ifelse(p > 0.995, "> 99%", pct(p, 0))) %>%
+  kbl(format = "html", escape = FALSE, caption = paste0("Chance of a new report in the 12 months after ", format(AS_OF, "%B %d, %Y"))) %>%
+  kable_styling(bootstrap_options = c("hover", "condensed"), full_width = TRUE, font_size = 13)
+```
 
 Row
 ---------------------------------------------------------------------
 
-### Can we name the 2025 problem suppliers in advance?
+### How well each type of part is predicted
 
-```{r suppliers-ranking}
-scorecard(sup_tab, higher = c("PR AUC", "ROC AUC", "F1", "Precision", "Recall"),
-          caption = paste0("No skill: PR AUC ", f(mean(sup$problem), 3), ", ROC AUC 0.5. Flagged: top 10% on each score."))
-iso_ci <- as.numeric(pROC::ci.auc(pROC::roc(sup$problem, sup$iso, levels = c(0, 1), direction = "<", quiet = TRUE)))
+```{r parts-metrics}
+by_part %>% transmute(Part, `Cars that failed, 2025` = pct(Actual), `Predicted` = pct(Predicted), `PR AUC`, `ROC AUC`, F1) %>%
+  nice_kbl(caption = "Logistic model, 2025. Compare each PR AUC with the share of cars that failed, which is its no-skill value.")
 ```
 
-The isolation forest's ROC AUC of `r f(iso_ci[2], 3)` has a 95% confidence interval of `r f(iso_ci[1], 3)` to `r f(iso_ci[3], 3)`. `r if (iso_ci[1] > 0.5) "It is above 0.5, but the gain is small." else "That includes 0.5, so it could be luck."`
-
-Row
+Row {data-height=720}
 ---------------------------------------------------------------------
 
-### Predicted failure rate: how far off is each method?
+### Look up a car
 
-```{r suppliers-rates}
-rate_tab %>% nice_kbl(caption = "Error when predicting each supplier's 2025 high-failure rate, in percentage points (lower = better)", digits = 2)
+```{r parts-lookup}
+future %>% group_by(car) %>% slice_max(p, n = 3, with_ties = FALSE) %>% ungroup() %>% arrange(desc(car_12m), car, desc(p)) %>%
+  transmute(Car = nice_car(car), Part = as.character(part), `Chance of a report, next 12 months` = round(p, 3), `Reports, last 12 months` = part_12m, `Reports, ever` = part_all, Recalls = recalls) %>%
+  paged_dt(9) %>% formatPercentage("Chance of a report, next 12 months", 1) %>%
+  formatStyle("Chance of a report, next 12 months", background = styleColorBar(c(0, 1), "#F0B79C"), backgroundSize = "95% 60%", backgroundRepeat = "no-repeat", backgroundPosition = "center")
 ```
 
-A supplier's own past rate predicts 2025 `r if (rate_tab$"Better?"[2] == "No (worse)") "significantly worse than" else "no better than"` assuming every supplier is average.
-
-### Past vs. 2025, one dot per supplier
-
-```{r suppliers-scatter}
-ggplot(sup, aes(z_past, z_2025)) + geom_hline(yintercept = 1.645, linetype = "dashed", color = "#9C2A2A") + geom_point(alpha = 0.45, color = "#1F4E79", size = 1.6) +
-  geom_smooth(method = "lm", se = TRUE, color = "#9C2A2A", linewidth = 0.8) +
-  labs(title = "Doing badly before says nothing about 2025", subtitle = "Dashed line = problem supplier", x = "Z score, 2022-24", y = "Z score, 2025") + theme_dash()
-```
-
-Row {.tabset .tabset-fade data-height=960}
----------------------------------------------------------------------
-
-### Every supplier
-
-Sorted by isolation forest score. "Predicted 2025" averages the random forest's prediction over the supplier's 2025 orders, so it mostly reflects their order sizes. Some suppliers share a name; the ID tells them apart.
-
-```{r suppliers-table}
-w <- wilson(sup$failures_past, sup$deliveries_past)
-sup %>% mutate(low = w$low, high = w$high) %>% arrange(desc(iso)) %>%
-  transmute(ID = supplier_id, Supplier = supplier_name, `Past deliveries` = deliveries_past, `Past rate` = pct(rate_past), `95% range` = paste0(pct(low), " – ", pct(high)),
-            `Predicted 2025` = pct(rf_rate), `Actual 2025` = pct(rate_2025), `2025 deliveries` = deliveries_2025, `Past Z score` = round(z_past, 2),
-            `Anomaly score` = round(iso, 3), `Problem in 2025` = ifelse(problem == 1, "Yes", "No")) %>% paged_dt(8)
-```
-
-### Confusion matrices
-
-```{r suppliers-confusion, fig.width=10, fig.height=3.4}
-yn <- c("Normal", "Problem")
-grid.arrange(cm_plot(sup$problem, flag_top(sup$z_past), "Z score", yn), cm_plot(sup$problem, flag_top(sup$iso), "Isolation forest", yn),
-             cm_plot(sup$problem, flag_top(sup$lof), "Local Outlier Factor", yn), ncol = 3)
-```
-
-### Sample size: what could we have missed?
-
-```{r suppliers-power}
-power_tab %>% nice_kbl(caption = "Smallest, median and largest supplier. Limit set so that a false alarm among all suppliers stays below 5%.")
-```
-
-With the median supplier's `r median(all_years$deliveries)` deliveries, a supplier failing twice as often as average would usually go unnoticed. Real use would need more deliveries per supplier, or a direct count of rejected pieces instead of a yes/no cutoff.
-
-Budget {data-navmenu="Results"}
+Split a Budget {data-navmenu="Results"}
 =====================================================================
 
-Row {data-height=290}
+Row {data-height=1080}
 ---------------------------------------------------------------------
 
-### At a glance {data-width=640}
-
-```{r budget-glance}
-avg_cost <- steer$rate[1]
-kpi_tiles(
-  tile("Budget", usd(params$budget), plant_now$plant_name[1]),
-  tile("Typical loss to rejects", usd(reserve_mid * params$budget), paste0("Median plant and year, ", pct(reserve_mid, 2))),
-  tile("Suggested reserve", usd(reserve_high * params$budget), paste0("Covers 9 in 10 plant-years, ", pct(reserve_high, 2))),
-  tile("Saved by avoiding 'risky' suppliers", if (steer_real) "Some" else "Not shown", if (steer_real) "In 2025, see the table" else "95% ranges include zero", if (steer_real) "good" else "bad"))
-```
-
-<div class="callout">**Answer.** Split the budget by what the plant expects to buy, with `plant_budget` as the starting point. Set aside about `r pct(reserve_high)` for rejects. `r if (steer_real) "Some supplier choices lowered reject cost in 2025." else "Do not shift money between suppliers because of their anomaly scores: no way of picking \"safe\" suppliers clearly lowered reject cost in 2025."`</div>
-
-### In plain terms {data-width=360}
-
-* **Rejects are a small part of the budget:** `r usd(avg_cost * 1e6)` per $1,000,000 in 2025. Even perfect prediction could save no more than that.
-* **Not included:** downtime, rework and returns. The data has none of these, and they could cost more than the parts.
-* **We assume the plant pays for rejected parts.** If suppliers refund them, the loss is smaller.
-
-Row
----------------------------------------------------------------------
-
-### Split any budget: choose a plant and an amount
+### Split any budget by part: choose a plant and an amount
 
 ```{r budget-calculator}
-calc <- budget %>% arrange(plant_name) %>% group_by(plant_id, plant_name) %>%
-  summarise(parts = list(map2(part_category, map2(spend_share, reject_cost_rate, c), ~ list(.x, .y[1], .y[2]))), .groups = "drop") %>% arrange(plant_name)
-calc_json <- jsonlite::toJSON(set_names(calc$parts, calc$plant_id), auto_unbox = TRUE, digits = 8)
+# Finance part categories -> the NHTSA part types, to show each part's failure chance next to its budget
+risk_map <- c("Engine assembly" = "Engine", "Transmission" = "Transmission", "Battery pack" = "Electrical system", "Starter battery" = "Electrical system", "ECU / electronics" = "Electrical system",
+              "Wiring harness" = "Electrical system", "Fuel system" = "Fuel system", "Brake system" = "Brakes", "Steering gear" = "Steering", "Suspension" = "Suspension", "Airbag module" = "Airbags",
+              "Seat belt assembly" = "Seat belts", "Headlamp" = "Exterior lights", "Glass" = "Windows and wipers", "Body panel" = "Body structure", "Wheels" = "Wheels", "Tires" = "Tires", "Sensors" = "Driver-assist sensors")
+b <- budget %>% mutate(risk = future_part$p[match(risk_map[part_category], future_part$part)])
+calc <- b %>% group_by(plant_id, plant_name) %>% summarise(parts = list(pmap(list(part_category, spend_share, risk), ~ list(..1, ..2, if (is.na(..3)) NULL else ..3))), .groups = "drop") %>% arrange(plant_name)
+calc_json <- jsonlite::toJSON(set_names(calc$parts, calc$plant_id), auto_unbox = TRUE, digits = 6, null = "null")
 htmltools::tagList(
   htmltools::div(class = "calc",
     htmltools::div(htmltools::tags$label(`for` = "calc-plant", "Plant"),
       htmltools::tags$select(id = "calc-plant", map2(calc$plant_id, calc$plant_name, ~ htmltools::tags$option(value = .x, selected = if (.x == params$plant) NA else NULL, .y)))),
     htmltools::div(htmltools::tags$label(`for` = "calc-budget", "Budget (USD)"),
-      htmltools::tags$input(id = "calc-budget", type = "number", min = 0, step = 50000, value = format(params$budget, scientific = FALSE)))),
-  htmltools::p(id = "calc-note", `aria-live` = "polite"),
+      htmltools::tags$input(id = "calc-budget", type = "number", min = 0, step = 5000, value = format(params$budget, scientific = FALSE)))),
   htmltools::tags$table(id = "calc-table", htmltools::tags$thead(htmltools::tags$tr(
-    htmltools::tags$th("Part"), htmltools::tags$th(class = "num", "Share of past spending"), htmltools::tags$th(class = "num", "Budget"), htmltools::tags$th(class = "num", "Expected reject cost"))),
-    htmltools::tags$tbody()),
+    htmltools::tags$th("Part"), htmltools::tags$th(class = "num", "Share of past spending"), htmltools::tags$th(class = "num", "Budget"), htmltools::tags$th(class = "num", "Chance of a failure report"))), htmltools::tags$tbody()),
   htmltools::tags$script(htmltools::HTML(paste0("
 (function () {
-  var data = ", calc_json, ", keep = ", reserve_high, ";
-  var usd = function (x) { return '$' + Math.round(x).toLocaleString('en-US'); };
-  var plant = document.getElementById('calc-plant'), money = document.getElementById('calc-budget');
+  var data = ", calc_json, ", plant = document.getElementById('calc-plant'), money = document.getElementById('calc-budget');
   function draw() {
-    var b = Math.max(0, Number(money.value) || 0), body = document.querySelector('#calc-table tbody'), lost = 0, free = b * (1 - keep);
-    body.textContent = '';
+    var b = Math.max(0, Number(money.value) || 0), body = document.querySelector('#calc-table tbody'); body.textContent = '';
     data[plant.value].slice().sort(function (x, y) { return y[1] - x[1]; }).forEach(function (p) {
-      var row = body.insertRow(), cost = free * p[1] * p[2]; lost += cost;
-      [p[0], (100 * p[1]).toFixed(1) + '%', usd(free * p[1]), usd(cost)].forEach(function (v, i) {
+      var row = body.insertRow(), risk = typeof p[2] === 'number' ? Math.round(100 * p[2]) + '%' : '\\u2014';
+      [p[0], (100 * p[1]).toFixed(1) + '%', '$' + Math.round(b * p[1]).toLocaleString('en-US'), risk].forEach(function (v, i) {
         var c = row.insertCell(); c.textContent = v; if (i) c.className = 'num'; });
     });
-    document.getElementById('calc-note').textContent = usd(b * keep) + ' is held in reserve and ' + usd(free) + ' is split over parts. Expected reject cost: ' + usd(lost) + '.';
   }
   plant.addEventListener('change', draw); money.addEventListener('input', draw); draw();
 })();"))))
@@ -1080,79 +903,43 @@ htmltools::tagList(
 Row
 ---------------------------------------------------------------------
 
-### Would "safe" suppliers have saved money in 2025?
+### How to read this
 
-```{r budget-steer}
-steer %>% transmute(Strategy, `Reject cost per $1M` = usd(1e6 * rate), `95% CI` = paste0(usd(1e6 * low), " – ", usd(1e6 * high)),
-                    `Saving vs. everyone` = c("—", usd(1e6 * saving[-1])), `95% CI of the saving` = c("—", paste0(usd(1e6 * s_low[-1]), " to ", usd(1e6 * s_high[-1]))),
-                    `Real saving?` = c("—", ifelse(s_low[-1] > 0, "Yes", "No"))) %>%
-  mutate(across(everything(), ~ str_replace_all(.x, fixed("$-"), "−$"))) %>%
-  nice_kbl(caption = "Suppliers picked on 2022-24 data, cost measured on 2025 orders")
-```
-
-### Is past spending a fair way to split the budget?
-
-```{r budget-split}
-tibble(Split = names(split_check)[-1], `Money in the wrong part` = pct(colMeans(split_check[-1]))) %>%
-  nice_kbl(caption = "Share of a plant's 2025 spending that the split would have placed differently (average plant)")
-```
-
-The `plant_budget` split beats an equal split, but `r pct(mean(split_check[[2]]), 0)` of the money would still have landed on a different part than the plant bought in 2025. Use next year's purchasing plan where one exists.
-
-Row {.tabset .tabset-fade data-height=560}
----------------------------------------------------------------------
-
-### How the budget was worked out
-
-* **Money after the reserve** = budget × (1 − `r pct(reserve_high, 2)`).
-* **Each part's budget** = money after the reserve × the part's share of the plant's spending before 2025 (`plant_budget$spend_share`).
-* **Expected reject cost** = part budget × that part's average reject cost rate over all plants before 2025 (`plant_budget$reject_cost_rate`).
-* **Reserve** = the reject cost rate that 90% of plant-years stayed under, from `r nrow(plant_years)` plant-years.
-* **To change the default plant or budget:** edit `params` at the top of the Rmd, or enter an amount above.
-
-### Reject cost by plant and year
-
-```{r budget-reserve, fig.width=10, fig.height=3.8}
-ggplot(plant_years, aes(rate)) + geom_histogram(binwidth = 0.0005, boundary = 0, fill = "#1F4E79", color = "white") +
-  geom_vline(xintercept = c(reserve_mid, reserve_high), linetype = "dashed", color = c("#4A5A6A", "#9C2A2A")) + scale_x_continuous(labels = label_percent(0.1)) +
-  labs(title = "Most plants lose very little to rejects; a few lose much more", subtitle = "Grey = median, red = level that covers 90% of plant-years", x = "Reject cost / spending", y = "Plant-years") + theme_dash()
-```
+* **Budget** = your amount × the part's share of the plant's past spending. The spending data is synthetic.
+* **Chance of a failure report** = the model's average for that type of part over all cars, in the next 12 months. This comes from real complaints. A dash means NHTSA has no matching type.
+* **The two are shown side by side, not combined.** Complaints say nothing about what a repair costs, so they cannot set an amount.
 
 Conclusions
 =====================================================================
 
-Row {.tabset .tabset-fade data-height=560}
+Row {.tabset .tabset-fade data-height=520}
 ---------------------------------------------------------------------
 
 ### Summary
 
 ```{r conclusions-summary}
 tribble(~Question, ~Answer, ~Evidence,
-  "Can we predict a high-failure delivery?", "Barely, and mostly from order size", paste0("Isolation forest PR AUC ", f(T_iso$`PR AUC`, 3), ", random forest ", f(T_rf$`PR AUC`, 3), ", no skill ", f(base_rate, 3), ". Without order size: ", f(T_ins$`PR AUC`, 3), " and ", f(T_ns$`PR AUC`, 3)),
-  "Is the isolation forest the best tool here?", "No", paste0("It gains ", f(sig$Gain[2], 3), " PR AUC on the Z score, and the random forest beats it by ", f(-sig$Gain[3], 3)),
-  "Are some part manufacturers worse?", if (spread_p > 0.05) "No evidence of it" else "Yes", paste0(sum(sup$problem), " problem suppliers in 2025, and luck alone gives ", quantile(luck, 0.025), " to ", quantile(luck, 0.975)),
-  "Does a supplier's past rate predict its next year?", "No", paste0("Rank correlation ", f(sup_tab$`Rank correlation with 2025`[1], 2), " (p = ", sup_tab$`p-value`[1], ")"),
-  "How should the budget be split?", "By planned spending, with a small reserve", paste0("Reserve ", pct(reserve_high, 2), ", or ", usd(reserve_high * params$budget), " of ", usd(params$budget))
+  "Can we predict which parts will fail?", "Yes", paste0("PR AUC ", f(T_log$`PR AUC`), " vs. ", f(base_rate), " for no skill; ROC AUC ", f(T_log$`ROC AUC`), "; Kappa ", f(T_log$Kappa)),
+  "Which types of part fail most?", paste(by_part$Part[1:3], collapse = ", "), paste0("Reported on ", pct(by_part$Actual[1], 0), ", ", pct(by_part$Actual[2], 0), " and ", pct(by_part$Actual[3], 0), " of cars in 2025"),
+  "Which model works, and why?", "Logistic regression", paste0("Failures repeat, and report counts, car age and type of part capture that. The random forest is no better in practice (", f(T_rf$`PR AUC`, 3), " vs. ", f(T_log$`PR AUC`, 3), ")"),
+  "Why not the isolation forest?", "It looks for unusual rows, not failures", paste0("It never sees past outcomes: PR AUC ", f(T_iso$`PR AUC`), ", Kappa ", f(T_iso$Kappa))
 ) %>% nice_kbl() %>% column_spec(1:2, bold = TRUE)
 ```
 
-**Big picture.** The models work as they should: they find the one pattern in the data, order size, and correctly find nothing about suppliers. The low scores describe this data, not the methods.
-
 ### Limitations
 
-* **Synthetic data.** The generator picks rejected pieces at random (18 times in 21 none, otherwise 1, 2 or 5% of the delivery). There is no supplier effect to find.
-* **The `r pct(LIMIT, 0)` cutoff creates the order-size pattern.** A different cutoff would change every score on these pages.
-* **Modest numbers per supplier.** A supplier failing twice as often as average could go unnoticed.
-* **Only rejects on arrival.** Parts failing later in a car, downtime and rework are not in the data.
-* **Tuning used 2024 labels**, for the isolation forest and LOF too. Without any labels their cutoffs would be harder to set.
-* **Not a live dashboard.** It shows the data as of when it was knitted.
+* **Complaints are not confirmed defects.** Owners choose the part, and some guess wrong.
+* **No sales numbers.** Popular cars get more complaints, so a high chance does not mean a badly made car.
+* **Brand-new problems are harder to catch.** See *Sample sizes* on the *Will a Part Fail?* page.
+* **"Failed" only needs one report.** Asking for more reports would lower the no-skill value, so the scores would not be comparable with these.
+* **Part makers are unknown.** Complaints name the car brand, not the company that supplied the part.
+* **24 brands, model years 2012 to 2022.** Results may differ for others.
 
 ### What to do next
 
-* **Repeat this on real purchasing data.** The same code runs on any table with these columns.
-* **Predict the share of pieces rejected** instead of a yes/no cutoff, which removes the order-size effect.
-* **Record downtime and rework costs**, so the budget can weigh the full cost of a failure.
-* **Add NHTSA complaints and recalls** to study cars failing on the road. That is a separate question: those records do not name the part supplier.
+* Add vehicle sales or registrations, to turn counts into failure rates.
+* Predict how many reports a part will get, not only whether it gets one.
+* Use the written complaint text to separate, for example, engine stalls from oil leaks.
 
 References
 =====================================================================
@@ -1160,38 +947,40 @@ References
 Row
 ---------------------------------------------------------------------
 
-### References {data-width=620}
+### References
 
 **Data** (primary)
 
+* NHTSA. *Complaints and recalls API*. <https://api.nhtsa.gov/complaints/complaintsByVehicle?make=honda&model=accord&modelYear=2016>
 * NHTSA. *Product Information Catalog and Vehicle Listing (vPIC)*. <https://vpic.nhtsa.dot.gov/>
-* Synthetic finance data and its generator, cleaning code and tests: <https://github.com/BAsh2365/vPIC_Agentic_ML_project>
+* Project code and the synthetic purchasing data: <https://github.com/BAsh2365/vPIC_Agentic_ML_project>
 
 **DuckDB and MotherDuck** (official documentation)
 
 * DuckDB. *Combining Schemas*. <https://duckdb.org/docs/2.0/data/multiple_files/combining_schemas>
 * DuckDB. *How-to Guides*. <https://duckdb.org/docs/2.0/guides/>
 * MotherDuck. *Using MotherDuck at MotherDuck: Loading Data from Postgres with DuckDB*. <https://motherduck.com/blog/pg%20to%20motherduck%20at%20motherduck/>
-* MotherDuck. *R* (states that the extension is not available on Windows). <https://motherduck.com/docs/integrations/language-apis-and-drivers/r/>
+* MotherDuck. *R*. <https://motherduck.com/docs/integrations/language-apis-and-drivers/r/>
 
-**Methods: original papers** (primary)
+**Methods** (primary)
 
-* Liu, F. T., Ting, K. M., & Zhou, Z.-H. (2008). Isolation forest. *IEEE International Conference on Data Mining*, 413–422. <https://doi.org/10.1109/ICDM.2008.17>
-* Breunig, M. M., Kriegel, H.-P., Ng, R. T., & Sander, J. (2000). LOF: Identifying density-based local outliers. *ACM SIGMOD*, 93–104. <https://doi.org/10.1145/342009.335388>
+* Schwarz, G. (1978). Estimating the dimension of a model. *Annals of Statistics*, 6(2), 461–464. <https://doi.org/10.1214/aos/1176344136>
+* Wilks, S. S. (1938). The large-sample distribution of the likelihood ratio for testing composite hypotheses. *Annals of Mathematical Statistics*, 9(1), 60–62. <https://doi.org/10.1214/aoms/1177732360>
 * Breiman, L. (2001). Random forests. *Machine Learning*, 45, 5–32. <https://doi.org/10.1023/A:1010933404324>
+* Liu, F. T., Ting, K. M., & Zhou, Z.-H. (2008). Isolation forest. *IEEE International Conference on Data Mining*, 413–422. <https://doi.org/10.1109/ICDM.2008.17>
 * Saito, T., & Rehmsmeier, M. (2015). The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets. *PLOS ONE*. <https://doi.org/10.1371/journal.pone.0118432>
 * DeLong, E. R., DeLong, D. M., & Clarke-Pearson, D. L. (1988). Comparing the areas under two or more correlated ROC curves. *Biometrics*, 44(3), 837–845. <https://doi.org/10.2307/2531595>
-* Spiegelhalter, D. J. (2005). Funnel plots for comparing institutional performance. *Statistics in Medicine*, 24(8), 1185–1202. <https://doi.org/10.1002/sim.1970>
 
-**Methods: handbooks and guides** (secondary and tertiary)
+**Guides** (secondary and tertiary)
 
-* RDocumentation. *isolation.forest: Create Isolation Forest Model* (isotree 0.6.1-4). <https://www.rdocumentation.org/packages/isotree/versions/0.6.1-4/topics/isolation.forest>
-* RDocumentation. *randomForest*. <https://www.rdocumentation.org/packages/randomForest/versions/4.7-1.1/topics/randomForest>
-* scikit-learn. *Novelty and Outlier Detection*. <https://scikit-learn.org/stable/modules/outlier_detection.html>
-* NIST/SEMATECH. *Detection of Outliers* (Z scores). <https://www.itl.nist.gov/div898/handbook/eda/section3/eda35h.htm>
-* NIST/SEMATECH. *Confidence intervals* (Wilson method). <https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm>
+* RDocumentation. *isolation.forest* (isotree 0.6.1-4). <https://www.rdocumentation.org/packages/isotree/versions/0.6.1-4/topics/isolation.forest>
 * Stack Overflow. *Isolation Forest algorithm in Python*. <https://stackoverflow.com/questions/30080491/isolation-forest-algorithm-in-python>
+* Plotly. *Example apps*, used as the visual model for this dashboard. <https://plotly.com/examples/>
 
-**Software**
+**Software:** [duckdb](https://CRAN.R-project.org/package=duckdb), [MASS](https://CRAN.R-project.org/package=MASS), [ranger](https://CRAN.R-project.org/package=ranger), [isotree](https://CRAN.R-project.org/package=isotree), [pROC](https://CRAN.R-project.org/package=pROC), [cluster](https://CRAN.R-project.org/package=cluster), [plotly](https://CRAN.R-project.org/package=plotly), [flexdashboard](https://CRAN.R-project.org/package=flexdashboard), [tidyverse](https://CRAN.R-project.org/package=tidyverse), [kableExtra](https://CRAN.R-project.org/package=kableExtra), [DT](https://CRAN.R-project.org/package=DT).
 
-* CRAN packages: [duckdb](https://CRAN.R-project.org/package=duckdb), [DBI](https://CRAN.R-project.org/package=DBI), [isotree](https://CRAN.R-project.org/package=isotree), [dbscan](https://CRAN.R-project.org/package=dbscan), [randomForest](https://CRAN.R-project.org/package=randomForest), [pROC](https://CRAN.R-project.org/package=pROC), [cluster](https://CRAN.R-project.org/package=cluster), [flexdashboard](https://CRAN.R-project.org/package=flexdashboard), [tidyverse](https://CRAN.R-project.org/package=tidyverse), [kableExtra](https://CRAN.R-project.org/package=kableExtra), [DT](https://CRAN.R-project.org/package=DT), [plotly](https://CRAN.R-project.org/package=plotly), [gridExtra](https://CRAN.R-project.org/package=gridExtra).
+
+```{r close, include=FALSE}
+dbDisconnect(con, shutdown = TRUE)
+```
+

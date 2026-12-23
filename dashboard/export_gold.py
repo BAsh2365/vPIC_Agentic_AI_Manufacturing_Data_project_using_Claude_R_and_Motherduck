@@ -11,7 +11,7 @@ from pathlib import Path
 import duckdb
 
 DB = "vPIC_finance_data_synthetic"
-TABLES = ["ml_receipts", "receipts", "plant_budget", "failure_rates", "settings"]
+TABLES = ["plant_budget", "receipts"]   # receipts only shows why the purchasing data was replaced
 OUT = Path(__file__).resolve().parent / "data"
 
 
