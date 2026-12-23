@@ -1,4 +1,4 @@
-# vPIC Agentic ML Project
+# vPIC Agentic ML Project by Bhargav Ashok
 
 Joining large datasets from different sources into one platform, with an AI coding agent, and turning them into a dashboard.
 
@@ -56,7 +56,7 @@ Results on 31,994 car and part pairs from 2025, which the models never saw:
 
 The last three models are nearly tied, and the main model's small PR AUC lead over the other two could be luck.
 
-To view it, download [`Supplier_Anomaly_Dashboard.html`](dashboard/Supplier_Anomaly_Dashboard.html) and open it in a browser. GitHub shows only its code. The source is [`Supplier_Anomaly_Dashboard.Rmd`](dashboard/Supplier_Anomaly_Dashboard.Rmd).
+To view it, download [`Supplier_Anomaly_Dashboard.html`](dashboard/Supplier_Anomaly_Dashboard.html) and open it in a browser. The source is [`Supplier_Anomaly_Dashboard.Rmd`](dashboard/Supplier_Anomaly_Dashboard.Rmd).
 
 **Keep in mind**
 
@@ -67,8 +67,8 @@ To view it, download [`Supplier_Anomaly_Dashboard.html`](dashboard/Supplier_Anom
 
 | Practice | In this project |
 |---|---|
-| **Skills** | [Superpowers](https://github.com/obra/superpowers) for carrying out plans step by step and writing tests first, and a data visualization skill for the charts |
-| **Context** | A [written plan](docs/superpowers/plans/2026-12-22-motherduck-bronze-ingest.md) with the goal, decisions, limits and expected row counts |
+| **Skills** | [Superpowers](https://github.com/obra/superpowers) for carrying out plans step by step and writing tests first, and a data visualization skill for the types of charts wanted by me |
+| **Context** | A [written plan](docs/superpowers/plans/2026-12-22-motherduck-bronze-ingest.md) with the goal, decisions, limits, and expected row counts |
 | **Tools** | The MotherDuck MCP server, so the agent could query the data and check its own work |
 | **Guardrails** | Passwords and tokens stay out of the repo, Postgres is read through a read-only role, and the owner approves pushes |
 | **Code checks** | 91 automated tests, row counts for every loaded table, and model scores recomputed in Python |
@@ -79,7 +79,7 @@ What worked for a small data project:
 1. Write the plan and the expected results before any code.
 2. Give the agent a way to check itself, such as row counts, tests or an answer key.
 3. Build one layer at a time, and review it before starting the next.
-4. Question good results. Rejected deliveries in the synthetic data turned out to be random, so the project switched to predicting real complaints.
+4. Question good results. Rejected deliveries in the synthetic data turned out to be random and not very accurate (PR AUC under 0.1, yikes), so the project switched to predicting real complaints.
 
 
 ## Project structure
