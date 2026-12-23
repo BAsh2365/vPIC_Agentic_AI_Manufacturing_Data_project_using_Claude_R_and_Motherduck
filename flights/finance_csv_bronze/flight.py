@@ -40,7 +40,7 @@ def parse_expected(raw: str) -> dict[str, int]:
 
 
 def run(con, environ: Mapping[str, str]) -> list[dict]:
-    """Validate config, load the tables, then check the row counts."""
+    """Validate config, load the tables and check the row counts. If anything fails, the previous load stays."""
     base = env(environ, "CSV_BASE_URL")
     if not base:
         raise RuntimeError("CSV_BASE_URL is required: the folder or URL that holds the .csv.gz files")
@@ -49,11 +49,17 @@ def run(con, environ: Mapping[str, str]) -> list[dict]:
     expected = parse_expected(env(environ, "EXPECTED_COUNTS"))
     run_id = env(environ, "MOTHERDUCK_FLIGHT_RUN_ID") or str(uuid.uuid4())
 
-    audit = load_bronze(con, db, base, tables, run_id)
-    wrong = [f"{a['table_name']}: expected {expected[a['table_name']]}, loaded {a['rows_loaded']}"
-             for a in audit if expected.get(a["table_name"], a["rows_loaded"]) != a["rows_loaded"]]
-    if wrong:
-        raise RuntimeError("Row counts differ: " + "; ".join(wrong))
+    con.execute("BEGIN")
+    try:
+        audit = load_bronze(con, db, base, tables, run_id)
+        wrong = [f"{a['table_name']}: expected {expected[a['table_name']]}, loaded {a['rows_loaded']}"
+                 for a in audit if expected.get(a["table_name"], a["rows_loaded"]) != a["rows_loaded"]]
+        if wrong:
+            raise RuntimeError("Row counts differ: " + "; ".join(wrong))
+        con.execute("COMMIT")
+    except Exception:
+        con.execute("ROLLBACK")
+        raise
     return audit
 
 

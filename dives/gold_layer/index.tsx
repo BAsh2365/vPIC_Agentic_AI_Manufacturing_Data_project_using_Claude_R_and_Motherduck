@@ -133,7 +133,7 @@ LIMIT 25`;
 function Budget({ theme }: { theme: Theme }) {
   const plants = useSQLQuery(PLANTS_SQL);
   const [pick, setPick] = useDiveState<string>("plant", "");
-  const plant = pick || S(rowsOf(plants)[0]?.plant_id);
+  const plant = /^\d+$/.test(pick) ? pick : S(rowsOf(plants)[0]?.plant_id);   // pick comes from the URL, so only accept a number
   const sql = `SELECT part_category, past_spend_usd, spend_share, budget_usd, reject_cost_rate, expected_rejected_usd
 FROM ${G}."plant_budget"
 WHERE plant_id = ${plant || "NULL"}

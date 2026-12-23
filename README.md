@@ -71,20 +71,21 @@ To view it, download the RMD file and HTML dashboard from /dashboard.
 
 - **Treated:** cars with an electrical report in 2024. **Control:** similar cars with none.
 - **H₀:** an electrical problem makes no difference to the chance of an engine report in 2025. **H₁:** it does.
-- **Result:** H₀ is rejected (McNemar's test, p = 0.002). An engine report followed for 54% of treated cars and 42% of control cars.
+- **Result:** an engine report followed for 55% of treated cars and 42% of control cars (McNemar's test, p < 0.001). Over six years the same test also flags parts that should not matter, so this does not let us reject H₀.
+- **Who it covers:** the 307 of 882 treated cars that had a close match.
 
 | Problem | Extra chance of an engine report, 2024 | 95% range | 2019 to 2024 | 95% range |
 |---|---|---|---|---|
-| Electrical system | +12 points | 4 to 20 | +11 points | 7 to 15 |
-| Fuel system | +16 points | 9 to 23 | +10 points | 6 to 13 |
-| *Check:* seats | +5 points | -5 to 14 | +6 points | 1 to 11 |
-| *Check:* windows and wipers | +6 points | -2 to 13 | +4 points | -2 to 9 |
+| Electrical system | +13 points | 6 to 20 | +12 points | 8 to 16 |
+| Fuel system | +15 points | 8 to 21 | +10 points | 6 to 13 |
+| *Check:* seats | +1 point | -7 to 10 | +5 points | 0 to 9 |
+| *Check:* windows and wipers | +7 points | 0 to 15 | +4 points | -1 to 8 |
 
-Seats and wipers should not break an engine, so the check rows should be zero. They average about 5 points, probably because popular cars get more reports about everything. Taking that off leaves about 6 points for electrical problems (95% range 1 to 11).
+Seats and wipers should not break an engine, so the check rows should be zero. Taking them off leaves about 8 points for electrical problems in 2024 (95% range 0 to 17, so it could be zero) and 7 points over six years (3 to 12). Many electrical complaints also name the engine. Among cars with no engine report that year, the gap is only 5 points (0 to 10, which could also be zero).
 
-**Why it is not proof.** Nobody assigns car problems at random. SUTVA also needs every treated car to get the same treatment, and an electrical problem can be many things. We have no sales numbers either. An earlier version of this page found +19 points for seats, because it compared cars less carefully.
+**Why it is not proof.** Nobody assigns car problems at random. SUTVA also needs every treated car to get the same treatment, and an electrical problem can be many things. We have no sales numbers either.
 
-**Serious vs. minor parts.** Complaints about the engine alone involve a crash or fire 9 times as often as complaints about windows or wipers alone (5.0% vs. 0.6%). Counting serious parts for more did not improve the predictions (PR AUC 0.778, against 0.780 when all parts count equally). Complaints only say "engine" or "tires", so details such as melted O-rings or a faulty tire pressure sensor can't be compared.
+**Serious vs. minor parts.** Complaints about the engine alone involve a crash or fire 9 times as often as complaints about windows or wipers alone (5.0% vs. 0.6%). Engine cases are mostly fires, while airbag cases are mostly crashes. Counting serious parts for more did not improve the predictions (PR AUC 0.778, against 0.780 when all parts count equally). Complaints only say "engine" or "tires", so details such as melted O-rings or a faulty tire pressure sensor can't be compared.
 
 Sales numbers and repair records would make a fair test possible.
 
@@ -136,7 +137,7 @@ Raw counts broke the ANOVA assumptions, so the test uses log counts and one rand
 | **Context** | A [written plan](docs/superpowers/plans/2026-12-22-motherduck-bronze-ingest.md) with the goal, decisions, limits, and expected row counts |
 | **Tools** | The MotherDuck MCP server, so the agent could query the data and check its own work given test framework |
 | **Guardrails** | LLM guardrails, security measures, code review |
-| **Code checks** | 91 automated tests, row counts for every loaded table, and model scores recomputed in Python |
+| **Code checks** | 93 automated tests, row counts for every loaded table, and model scores recomputed in Python |
 | **Honesty rules** | Cite sources, challenge assumptions, never invent data (unless specified for synthetic data), and say when a result could be luck |
 
 What worked for a small data project:
@@ -146,6 +147,20 @@ What worked for a small data project:
 3. Build one layer at a time, and review it before starting the next.
 4. Question good results. Rejected deliveries in the synthetic data turned out to be random and not very accurate (PR AUC under 0.1, yikes), so the project switched to predicting real complaints.
 
+
+## Run it yourself
+
+Clone the repo first. The dashboard needs the files in `dashboard/data/`, not just the Rmd.
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest tests -q
+Rscript -e 'rmarkdown::render("dashboard/Part_failures_Dashboard.Rmd")'
+```
+
+The tests and the dashboard run without a MotherDuck account. Rebuilding silver or gold in MotherDuck needs a token in `MOTHERDUCK_TOKEN`. All commands and project rules are in the [project skill](.claude/skills/vpic-project/SKILL.md), which Claude Code also reads.
+
+The code and the statistics were each reviewed by a separate Claude agent that started with no background. Their reports, and what was done about each finding, are in [docs/reviews](docs/reviews/README.md).
 
 ## Project structure
 
@@ -169,7 +184,8 @@ What worked for a small data project:
 │   ├── sql/                     The queries it runs
 │   └── data/                    Parquet files the dashboard reads
 ├── tests/                       Automated tests and expected row counts
-└── docs/                        Architecture diagram, screenshots and the plan
+├── .claude/skills/vpic-project/ Setup, data science rules and review standards for agents
+└── docs/                        Architecture diagram, screenshots, the plan and the reviews
 ```
 
 ## Sources

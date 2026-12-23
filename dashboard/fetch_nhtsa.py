@@ -3,7 +3,8 @@
 Writes data/nhtsa_complaints.parquet (one row per complaint and part) and
 data/nhtsa_recalls.parquet (one row per recall campaign and vehicle).
 VINs and the owners' written descriptions are never saved.
-Run: python fetch_nhtsa.py   (answers are cached, so it can be stopped and restarted)
+Run: python fetch_nhtsa.py   (answers are cached, so it can be stopped and restarted.
+To get new complaints, delete the nhtsa_cache folder first)
 """
 import json, os, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -60,7 +61,9 @@ def vehicle(job):
                    bool(c["crash"]), bool(c["fire"])] for c in get("complaints/complaintsByVehicle", **key)]
     recalls = [[make, model, year, r["NHTSACampaignNumber"], iso(r["ReportReceivedDate"], "%d/%m/%Y"), r["Component"]]
                for r in get("recalls/recallsByVehicle", **key)]
-    file.write_text(json.dumps([complaints, recalls]))
+    part = file.with_suffix(".tmp")       # so that stopping halfway never leaves a broken file in the cache
+    part.write_text(json.dumps([complaints, recalls]))
+    part.replace(file)
     return complaints, recalls
 
 

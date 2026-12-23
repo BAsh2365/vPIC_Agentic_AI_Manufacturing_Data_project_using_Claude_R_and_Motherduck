@@ -177,6 +177,7 @@ cm_plot <- function(y, hit) {
 # On Windows they are parquet copies made by export_motherduck.py, because MotherDuck publishes no DuckDB extension
 # for R on Windows. On Mac, Linux or WSL, with a motherduck_token set, the same queries run live.
 con <- dbConnect(duckdb::duckdb())
+if (!nzchar(Sys.getenv("motherduck_token"))) Sys.setenv(motherduck_token = Sys.getenv("MOTHERDUCK_TOKEN"))   # DuckDB reads the lowercase name
 live <- .Platform$OS.type != "windows" && nzchar(Sys.getenv("motherduck_token"))
 if (live) for (s in c("INSTALL 'motherduck'", "LOAD 'motherduck'", "ATTACH 'md:'")) dbExecute(con, s)
 for (n in c("vpic_specs", "suppliers", "part_reject_rates", "receipts")) dbExecute(con, paste0("CREATE TABLE ", n, " AS ",
@@ -264,7 +265,7 @@ j AS (
   SELECT g.*, coalesce(o.part_all, 0) AS part_all, coalesce(o.part_12m, 0) AS part_12m, coalesce(o.part_prev, 0) AS part_prev,
          coalesce(o.part_3m, 0) AS part_3m, coalesce(o.part_severe, 0) AS part_severe, coalesce(r.recalls, 0) AS recalls,
          coalesce(date_diff('day', o.last_report, g.as_of) / 30.4, 120) AS months_since, coalesce(o.next_12m, 0) AS next_12m,
-         year(g.as_of) - g.model_year AS age
+         round(date_diff('day', make_date(g.model_year::INT, 1, 1), g.as_of) / 365.25)::INT AS age   -- elapsed years, so the forecast made in December counts the year that is over
   FROM grid g LEFT JOIN own o USING (as_of, make, model, model_year, part) LEFT JOIN rec r USING (as_of, make, model, model_year, part))
 SELECT *, sum(part_12m) OVER (PARTITION BY as_of, make, model, part) - part_12m AS sibling_12m,
        (sum(part_12m) OVER (PARTITION BY as_of, make, part) - part_12m) / greatest(count(*) OVER (PARTITION BY as_of, make, part) - 1, 1) AS make_part_rate,
@@ -307,17 +308,23 @@ years_n <- dbGetQuery(con, "SELECT year(filed) AS year, count(*) AS n FROM compl
 parts_n <- dbGetQuery(con, "SELECT part, count(*) AS n FROM failures GROUP BY 1 ORDER BY n DESC")
 age_n <- panel %>% filter(target_year <= 2025, part %in% parts_n$part[1:4], age_years >= 0) %>% group_by(part = as.character(part), age = age_years) %>% summarise(rate = mean(y), n = n(), .groups = "drop") %>% filter(n >= 100)
 age_top <- age_n %>% group_by(part) %>% arrange(age) %>% summarise(first = first(rate), last = last(rate)) %>% arrange(match(part, parts_n$part))
+entered_new <- dbGetQuery(con, "SELECT avg((first < make_date(model_year::INT, 1, 1))::INT) AS s FROM (SELECT model_year, min(filed) AS first FROM complaints WHERE model_year >= 2017 GROUP BY make, model, model_year)")$s
 n_parts <- nlevels(panel$part)
 heat_d <- dbGetQuery(con, "SELECT part, year(filed) AS year, count(*) AS n FROM failures WHERE filed >= '2016-01-01' GROUP BY 1, 2") %>% group_by(year) %>% mutate(share = n / sum(n)) %>% ungroup()
 heat <- heat_d %>% dplyr::select(-n) %>% arrange(year) %>% pivot_wider(names_from = year, values_from = share, values_fill = 0) %>% arrange(match(part, rev(parts_n$part))) %>% column_to_rownames("part") %>% as.matrix()
 heat_first <- colnames(heat)[1]; heat_last <- colnames(heat)[ncol(heat)]
 heat_change <- tibble(part = rownames(heat), from = heat[, 1], to = heat[, ncol(heat)]) %>% mutate(change = to - from)
+heat_4 <- function(p, y) dbGetQuery(con, paste0("SELECT avg((part = '", p, "')::INT) AS s FROM failures WHERE year(filed) - model_year = 4 AND year(filed) = ", y))$s   # same share, 4-year-old cars only
 heat_up <- slice_max(heat_change, change, n = 1, with_ties = FALSE); heat_down <- slice_min(heat_change, change, n = 1, with_ties = FALSE)
 # Part manufacturers (gold table, synthetic), car brands and body types (real)
 suppliers <- as_tibble(dbGetQuery(con, "SELECT * FROM suppliers"))
 sup_top <- suppliers %>% slice_max(high_failure_rate, n = 15, with_ties = FALSE) %>% mutate(name = paste0(supplier, " (", str_to_title(country), ")")) %>% arrange(high_failure_rate)
 sup_avg <- sum(suppliers$high_failures) / sum(suppliers$receipts)
 brand_d <- filter(panel, target_year == 2025) %>% group_by(make) %>% summarise(rate = mean(y), cars = n_distinct(car), .groups = "drop") %>% mutate(brand = nice_car(make)) %>% arrange(rate)
+# 95% ranges for the brands: redraw whole car models, because rows about the same model are related
+brand_ci <- filter(panel, target_year == 2025) %>% group_by(make, model) %>% summarise(s = sum(y), n = n(), .groups = "drop_last") %>%
+  group_modify(~ { set.seed(SEED); k <- rmultinom(2000, nrow(.x), rep(1, nrow(.x))); q <- quantile(colSums(k * .x$s) / colSums(k * .x$n), c(0.025, 0.975), names = FALSE); tibble(low = q[1], high = q[2]) }) %>% ungroup()
+brand_d <- left_join(brand_d, brand_ci, by = "make") %>% arrange(rate)
 body_d <- filter(panel, target_year == 2025, body != "Other or not listed") %>% group_by(body = as.character(body), part = as.character(part)) %>% summarise(rate = mean(y), .groups = "drop")
 body_cars <- filter(panel, target_year == 2025) %>% group_by(body = as.character(body)) %>% summarise(cars = n_distinct(car), rate = mean(y))
 vpic_share <- mean(specs$model_year > 0 & !is.na(specs$vpic_model))
@@ -397,7 +404,6 @@ sc <- map(M, ~ .x(test)); cut <- map(M, ~ best_cut(valid$y, .x(valid))); hit <- 
 tab <- bind_rows(class_scores(test$y, rep(0, nrow(test)), rep(TRUE, nrow(test)), "No skill: flag everything"),
                  pmap_dfr(list(sc, hit, names(M)), ~ class_scores(test$y, ..1, ..2, ..3)))
 T_none <- tab[1, ]; T_z <- tab[2, ]; T_rf <- tab[3, ]; T_bic <- tab[4, ]; T_log <- tab[5, ]
-worst <- min(unlist(tab[2:5, c("PR AUC", "ROC AUC", "F1", "Precision", "Recall", "Specificity", "Balanced accuracy", "Accuracy", "Kappa")]))
 
 g_test <- as.integer(factor(paste(test$make, test$model))); n_g <- max(g_test)
 set.seed(SEED); draws <- replicate(B_BOOT, tabulate(sample.int(n_g, replace = TRUE), n_g))
@@ -441,6 +447,8 @@ overall_rank <- train %>% group_by(part) %>% summarise(r = mean(y)) %>% mutate(c
 per_car <- test %>% left_join(overall_rank, by = "part") %>% group_by(car) %>% filter(sum(next_12m) > 0) %>%
   mutate(top = next_12m == max(next_12m), g_model = rank(-p, ties.method = "first"), g_last = rank(-part_12m - part_all / 1e6 + common / 1e9, ties.method = "first")) %>%
   summarise(across(c(g_model, g_last, common), list(`1` = ~ any(top & .x <= 1), `3` = ~ any(top & .x <= 3))))
+# A simple yardstick: type of part, its reports so far and last year, the car's reports last year, and age
+simple_ap <- ap_f(test$y, predict(glm(y ~ part + l_part_all + l_part_12m + l_car_12m + age, binomial, train), test))
 topk <- tibble(Guess = c("Most common part overall", "Last year's most reported part", "Penalized logistic"),
                `First guess right` = c(mean(per_car$common_1), mean(per_car$g_last_1), mean(per_car$g_model_1)),
                `Right within three guesses` = c(mean(per_car$common_3), mean(per_car$g_last_3), mean(per_car$g_model_3)))
@@ -482,11 +490,13 @@ aov_check <- function(y, g, e = resid(lm(y ~ g))) { s <- shapiro.test(e); l <- l
 av_pick <- function() factor(sample(rep_len(colnames(av_y), av_m)), colnames(av_y))
 av_fit <- function(g) { y <- av_y[cbind(seq_len(av_m), as.integer(g))]; m <- lm(y ~ g); list(m = m, y = y, g = g, table = anova(m), check = aov_check(y, g), welch = oneway.test(y ~ g)$p.value) }
 set.seed(SEED); av_1 <- av_fit(av_pick())
-av_many <- map_dfr(1:1000, ~ { x <- av_fit(av_pick()); tibble(p = x$table[1, 5], shapiro_p = x$check$shapiro_p, levene_p = x$check$levene_p) })
-av_r2 <- summary(av_1$m)$r.squared
+av_many <- map_dfr(1:1000, ~ { x <- av_fit(av_pick()); tibble(p = x$table[1, 5], r2 = summary(x$m)$r.squared, shapiro_p = x$check$shapiro_p, levene_p = x$check$levene_p) })
+av_r2 <- summary(av_1$m)$r.squared; av_r2_range <- quantile(av_many$r2, c(0.025, 0.975), names = FALSE)
+av_block <- anova(lm(log_n ~ car_model + part, av))["part", ]   # all rows, with the car model as a block
 av_raw <- resid(lm(n ~ part, av)); av_log <- av$log_n - ave(av$log_n, av$car_model); av_log <- resid(lm(av_log ~ av$part))
 av_checks <- bind_rows(`Raw counts, all rows` = aov_check(av$n, av$part), `Log counts, all rows, car model as a block` = aov_check(NULL, av$part, av_log), `Log counts, one part per model` = av_1$check, .id = "Version")
 # Backup on all rows, without assuming normality: Friedman's test, then each pair of parts (signed-rank test, Holm correction)
+ok_p <- function(p) ifelse(p >= 0.05, "Pass", "Fail")
 av_fried <- friedman.test(av_y); av_pair <- combn(av_k, 2)
 av_pair_p <- p.adjust(apply(av_pair, 2, function(k) wilcox.test(av_y[, k[1]], av_y[, k[2]], paired = TRUE, exact = FALSE)$p.value), "holm")
 av_med <- av %>% group_by(part) %>% summarise(median = median(n), iqr = IQR(n), top = max(n)) %>% arrange(desc(median))
@@ -498,7 +508,7 @@ qq_plot <- function(e, color) { e <- as.numeric(scale(e)); p <- if (length(e) > 
 
 ```{r why-test, include=FALSE}
 # Does a problem with one part raise the chance of an engine report the year after? A treated group against an untreated control group.
-# Row = one car (make, model, model year). Treated = at least one report about the part in year Y. Control = none in year Y.
+# Row = one car (make, model, model year) that already had a complaint before year Y. Treated = at least one report about the part in year Y. Control = none in year Y.
 # Outcome = an engine report in year Y + 1. Everything used for matching was filed BEFORE year Y, so the treatment can't affect it.
 # The same test is run on parts that should not break an engine (a negative control)
 WHY <- c("Electrical system", "Fuel system", "Seats", "Windows and wipers"); WHY_YEAR <- 2024
@@ -508,9 +518,9 @@ why_cars <- function(Y, part) {
   count_if <- function(p, when) paste0("count(*) FILTER (part ", p, " AND year(filed) ", when, ")")
   own <- paste0("= '", part, "'"); rest <- paste0("NOT IN ('Engine', '", part, "')"); before <- paste("<", Y); last <- paste("=", Y - 1)
   dbGetQuery(con, paste0("SELECT make, model, model_year, ", count_if(own, paste("=", Y)), " AS reports, (", count_if("= 'Engine'", paste("=", Y + 1)), " > 0)::INT AS y, ",
-    count_if("= 'Engine'", before), " AS engine_all, ", count_if("= 'Engine'", last), " AS engine_12m, ", count_if(own, before), " AS part_all, ", count_if(own, last), " AS part_12m, ",
+    count_if("= 'Engine'", before), " AS engine_all, ", count_if("= 'Engine'", last), " AS engine_12m, ", count_if("= 'Engine'", paste("=", Y)), " AS engine_now, ", count_if(own, before), " AS part_all, ", count_if(own, last), " AS part_12m, ",
     count_if(rest, before), " AS other_all, ", count_if(rest, last), " AS other_12m, any_value(coalesce(r.n, 0)) AS recalls
-    FROM (SELECT DISTINCT make, model, model_year FROM complaints WHERE model_year < ", Y, ") LEFT JOIN failures USING (make, model, model_year)
+    FROM (SELECT DISTINCT make, model, model_year FROM complaints WHERE model_year < ", Y, " AND year(filed) < ", Y, ") LEFT JOIN failures USING (make, model, model_year)
     LEFT JOIN (SELECT make, model, model_year, count(DISTINCT campaign) AS n FROM recalls WHERE year(received) < ", Y, " GROUP BY ALL) r USING (make, model, model_year) GROUP BY ALL ORDER BY ALL")) %>%
     group_by(make, model) %>% mutate(sister_all = sum(engine_all + part_all + other_all) - (engine_all + part_all + other_all), sister_12m = sum(engine_12m + part_12m + other_12m) - (engine_12m + part_12m + other_12m)) %>% ungroup() %>%
     mutate(across(c(engine_all, engine_12m, part_all, part_12m, other_all, other_12m, recalls, sister_all, sister_12m), log1p), age = Y - model_year, age2 = (age - 6)^2,
@@ -539,20 +549,25 @@ why_pool <- why_m %>% transmute(year, part, pairs = map(m, "pairs")) %>% unnest(
 why_e <- bind_rows(why_main %>% transmute(part, design = paste(WHY_YEAR, "only"), s = map(m, ~ why_sum(.x$pairs))) %>% unnest(s),
                    map_dfr(WHY, ~ why_sum(filter(why_pool, part == .x)) %>% mutate(part = .x, design = paste0("2019 to ", WHY_YEAR))))
 why_row <- function(name) filter(why_e, part == name, str_detect(design, "only"))
-# Electrical problems minus the two check parts, 2019 to 2024: what is left after taking off the part that popularity can explain
-why_net <- { s <- why_pool %>% mutate(g = case_when(part == "Electrical system" ~ "e", part %in% c("Seats", "Windows and wipers") ~ "c")) %>% filter(!is.na(g)) %>% group_by(car_model, g) %>% summarise(d = sum(diff), n = n(), .groups = "drop") %>%
-    pivot_wider(names_from = g, values_from = c(d, n), values_fill = 0); set.seed(SEED); k <- rmultinom(2000, nrow(s), rep(1, nrow(s)))
+# Electrical problems minus the two check parts: what is left after taking off the part that popularity can explain
+why_net_f <- function(years) { s <- why_pool %>% filter(year %in% years) %>% mutate(g = case_when(part == "Electrical system" ~ "e", part %in% c("Seats", "Windows and wipers") ~ "c")) %>% filter(!is.na(g)) %>%
+    group_by(car_model, g) %>% summarise(d = sum(diff), n = n(), .groups = "drop") %>% pivot_wider(names_from = g, values_from = c(d, n), values_fill = 0); set.seed(SEED); k <- rmultinom(2000, nrow(s), rep(1, nrow(s)))
   x <- colSums(k * s$d_e) / colSums(k * s$n_e) - colSums(k * s$d_c) / colSums(k * s$n_c)
-  list(check = sum(s$d_c) / sum(s$n_c), effect = sum(s$d_e) / sum(s$n_e) - sum(s$d_c) / sum(s$n_c), low = quantile(x, 0.025)[[1]], high = quantile(x, 0.975)[[1]]) }
+  tibble(check = sum(s$d_c) / sum(s$n_c), effect = sum(s$d_e) / sum(s$n_e) - check, low = quantile(x, 0.025)[[1]], high = quantile(x, 0.975)[[1]]) }
+why_net <- why_net_f(2019:WHY_YEAR); why_net_1 <- why_net_f(WHY_YEAR)
+why_checks_p <- filter(why_e, part %in% WHY[3:4], !str_detect(design, "only"))$p      # does the same test also "find" something for parts that shouldn't matter?
+# Many electrical complaints name the engine as well. Same test on cars without an engine report in the treatment year
+why_strict <- why_sum(map_dfr(filter(why_m, part == "Electrical system")$d, ~ why_match(filter(.x, engine_now == 0))$pairs))
 # One problem or several? Electrical only, fuel system only, or both, each against cars with neither
 why_both <- why_main$d[[1]] %>% mutate(fuel_all = why_main$d[[2]]$part_all, fuel_12m = why_main$d[[2]]$part_12m, fuel = why_main$d[[2]]$t)
 why_combo <- map_dfr(list(`Electrical only` = c(1, 0), `Fuel system only` = c(0, 1), `Both` = c(1, 1)), ~ { d <- filter(why_both, t + fuel == 0 | (t == .x[1] & fuel == .x[2])); d$t <- pmax(d$t, d$fuel)
   m <- why_match(d, c(why_x, `Fuel system, ever` = "fuel_all", `Fuel system, last year` = "fuel_12m")); why_sum(m$pairs) %>% mutate(gap = max(abs(m$balance$After))) }, .id = "Problem")
 # Checks on SUTVA. 1) Do problems on OTHER model years of the same model matter for untreated cars? 2) Does the number of reports matter?
 why_spill <- { d <- why_main$d[[1]] %>% group_by(car_model) %>% mutate(sister = as.integer(sum(t) - t > 0), years = n()) %>% ungroup() %>% filter(t == 0, years > 1)
-  m <- glm(reformulate(c("sister", why_x, "age2", "make"), "y"), binomial, d)
-  c(effect = mean(predict(m, mutate(d, sister = 1), type = "response") - predict(m, mutate(d, sister = 0), type = "response")), p = coef(summary(m))["sister", 4]) }
-why_dose <- why_pool %>% filter(part == "Electrical system") %>% group_by(dose = cut(reports, c(0, 1, 3, Inf), c("1", "2 to 3", "4 or more"))) %>% summarise(effect = mean(diff), n = n())
+  id <- as.integer(factor(d$car_model)); f_sister <- reformulate(c("sister", why_x, "age2", "make"), "y")
+  shift <- function(k) { m <- suppressWarnings(glm(f_sister, quasibinomial, mutate(d, k = k), weights = k)); weighted.mean(predict(m, mutate(d, sister = 1), type = "response") - predict(m, mutate(d, sister = 0), type = "response"), k) }
+  set.seed(SEED); x <- replicate(300, shift(tabulate(sample.int(max(id), replace = TRUE), max(id))[id])); tibble(effect = shift(rep(1, nrow(d))), low = quantile(x, 0.025)[[1]], high = quantile(x, 0.975)[[1]]) }
+why_dose <- why_pool %>% filter(part == "Electrical system") %>% group_by(dose = cut(reports, c(0, 1, 3, Inf), c("1", "2 to 3", "4 or more"))) %>% group_modify(~ why_sum(.x)) %>% ungroup()
 # Fake treatment given out at random: how often does the whole method raise a false alarm? Should be about 5% or less
 why_fake <- { d <- why_main$d[[1]]; mean(map_dbl(1:100, function(i) { set.seed(SEED + i); d$t <- sample(d$t); x <- why_match(d)$pairs$diff; binom.test(sum(x == 1), max(1, sum(x != 0)))$p.value }) < 0.05) }
 parts_named <- mean(named_n > 1)
@@ -562,8 +577,8 @@ rng <- function(d) paste0(pts(d$low), " to ", pts(d$high))
 
 ```{r why-serious, include=FALSE}
 # How serious is each type of part? Share of its complaints with a crash or fire, using complaints that name only that part, up to 2023
-serious <- dbGetQuery(con, "SELECT part, count(*) AS reports, avg(severe::INT) AS share FROM (SELECT *, count(*) OVER (PARTITION BY odi_number) AS named FROM failures WHERE filed < DATE '2024-01-01')
-                            WHERE named = 1 GROUP BY 1 ORDER BY share")
+serious <- dbGetQuery(con, "SELECT part, count(*) AS reports, avg(severe::INT) AS share, avg(fire::INT) AS fire FROM (SELECT *, count(*) OVER (PARTITION BY odi_number) AS named FROM failures WHERE filed < DATE '2024-01-01')
+                            JOIN (SELECT odi_number, fire FROM complaints) USING (odi_number) WHERE named = 1 GROUP BY 1 ORDER BY share")
 serious_of <- function(p) serious$share[serious$part == p]
 # Problems with the car's OTHER parts last year: how many types, how many reports, and reports weighted by how serious each part is
 around <- panel %>% filter(target_year <= 2025) %>% mutate(weight = serious$share[match(part, serious$part)] / weighted.mean(serious$share, serious$reports)) %>%
@@ -682,6 +697,7 @@ htmltools::tags$style(htmltools::HTML(paste0(":root { --brown: ", BROWN, "; --ru
     .chart-wrapper { max-width: calc(100vw - 16px); min-width: 0; }
     .chart-wrapper:has(.kpi-row), .chart-wrapper:has(.kpi-row) .chart-stage { height: auto !important; flex: none !important; }
     .chart-wrapper:has(.kpi-row) .chart-shim { position: static !important; }
+    .chart-stage { overflow: auto !important; }
   }
 ")))
 ```
@@ -692,8 +708,8 @@ htmltools::div(class = "hero", htmltools::tags$h2("Which car parts will fail nex
 kpi_tiles(
   tile("PR AUC", f(T_log$`PR AUC`), paste("No skill:", f(base_rate)), "accent"),
   tile("ROC AUC", f(T_log$`ROC AUC`), "No skill: 0.50", "accent"),
-  tile("Failures caught", pct(T_log$Recall, 0), paste0("And ", pct(T_log$Precision, 0), " of its flags are right"), "accent"),
-  tile("Right part in 3 guesses", pct(topk$`Right within three guesses`[3], 0), "For cars with a failure in 2025", "accent"))
+  tile("Reports caught", pct(T_log$Recall, 0), paste0("And ", pct(T_log$Precision, 0), " of its flags are right"), "accent"),
+  tile("Right part in 3 guesses", pct(topk$`Right within three guesses`[3], 0), paste0("Last year's top part alone: ", pct(topk$`Right within three guesses`[2], 0)), "accent"))
 ```
 
 Row
@@ -746,7 +762,7 @@ tribble(~Source, ~Table, ~`Used for`, ~Real,
 **Cleaning**
 
 * No VINs or owner texts are stored. Complaints run up to `r format(AS_OF, "%B %d, %Y")`.
-* `r comma(n_listed - n_complaints)` duplicate listings removed: one complaint can be listed under several trims of the same car.
+* `r comma(n_listed - n_complaints)` duplicate listings removed: one complaint can be listed under several trims of the same car. It stays with the trim that has the most complaints overall. That uses later data, and affects about 2% of complaints.
 * NHTSA's component names are grouped into `r n_parts` types of part. "Unknown or other", child seats and accessories are left out.
 
 **Split by time:** learn from 2017-2023 (`r comma(nrow(train))` rows), tune on 2024 (`r comma(nrow(valid))`), test on 2025 (`r comma(nrow(test))`).
@@ -800,7 +816,7 @@ Row
 * Our gold tables record rejected deliveries. That data is synthetic, and its rejects are drawn at random.
 * **No model can score well on it.** Even when given the true failure rate for every order size, the best possible PR AUC is `r f(oracle$best)`, against `r f(oracle$base)` for no skill.
 * So the target comes from real complaints.
-* **We still tested the gold reject rate as a feature.** It `r if (rate_stat > n_log) "passes" else "fails"` the BIC test, but so do `r pct(placebo_pass, 0)` of randomly shuffled versions, and `r pct(rate_p, 0)` do at least as well. Synthetic rejects cannot know which real cars fail, so it is left out.
+* **We still tested the gold reject rate as a feature.** It `r if (rate_stat > n_log) "passes" else "fails"` the BIC test, but so do `r pct(placebo_pass, 0)` of randomly shuffled versions, and `r pct(rate_p, 0)` do at least as well. It is left out anyway: synthetic rejects cannot know which real cars fail, so any link is chance.
 * Part manufacturers are explored in a plot, not predicted: complaints do not name them.
 
 Charts {data-navmenu="Exploratory Analysis"}
@@ -849,7 +865,7 @@ plot_ly(age_n, x = ~age, y = ~rate, color = ~part, colors = GROUPS[1:4], symbol 
 ### What it shows {data-width=360}
 
 * For the `r tolower(age_top$part[1])`, the chance goes from `r pct(age_top$first[1], 0)` for the youngest cars to `r pct(age_top$last[1], 0)` for the oldest.
-* Older cars here also come from earlier years, when fewer complaints were filed. So age is not the only cause.
+* **New cars look worse than they are.** A car only enters after its first complaint, and just `r pct(entered_new, 0)` have one before their model year starts. Those are the most complained-about cars.
 * Shown: the four most reported parts, for ages with at least 100 cars.
 
 Row {data-height=500}
@@ -874,7 +890,7 @@ Row {data-height=580}
 ### Which parts fail, year by year {data-width=640}
 
 ```{r eda-heat}
-plot_ly(x = colnames(heat), y = rownames(heat), z = heat, type = "heatmap", colorscale = list(c(0, BROWN), c(1/3, RUST), c(2/3, RED), c(1, GOLD)), colorbar = list(tickformat = ".0%", title = ""),
+plot_ly(x = colnames(heat), y = rownames(heat), z = heat, type = "heatmap", colorscale = list(c(0, "#2E1C15"), c(1, GOLD)), colorbar = list(tickformat = ".0%", title = ""),
         hovertemplate = "%{y}, %{x}: %{z:.1%} of reports<extra></extra>") %>% styled("Year filed", "", legend = FALSE)
 ```
 
@@ -882,6 +898,7 @@ plot_ly(x = colnames(heat), y = rownames(heat), z = heat, type = "heatmap", colo
 
 * Each column shows how one year's reports are split over the `r n_parts` part types.
 * `r heat_up$part` grew the most, from `r pct(heat_up$from, 0)` of reports in `r heat_first` to `r pct(heat_up$to, 0)` in `r heat_last`. `r heat_down$part` shrank the most (`r pct(heat_down$from, 0)` to `r pct(heat_down$to, 0)`).
+* **Part of this is age:** the cars were also older by `r heat_last`. Among 4-year-old cars only, `r tolower(heat_up$part)` went from `r pct(heat_4(heat_up$part, heat_first), 0)` to `r pct(heat_4(heat_up$part, heat_last), 0)`.
 
 Row {data-height=560}
 ---------------------------------------------------------------------
@@ -907,14 +924,16 @@ Row {data-height=640}
 ### Which car brands get the most reports {data-width=640}
 
 ```{r eda-brands}
-plot_ly(brand_d, x = ~rate, y = ~fct_inorder(brand), type = "bar", orientation = "h", marker = list(color = GOLD), customdata = ~cars, hovertemplate = "%{y}: %{x:.0%} (%{customdata} cars)<extra></extra>") %>%
+plot_ly(brand_d, x = ~rate, y = ~fct_inorder(brand), type = "bar", orientation = "h", marker = list(color = GOLD), customdata = ~cars, hovertemplate = "%{y}: %{x:.0%} (%{customdata} cars)<extra></extra>",
+        error_x = list(type = "data", symmetric = FALSE, array = ~high - rate, arrayminus = ~rate - low, color = GREY, thickness = 1.5, width = 4)) %>%
   styled("Share of car and part pairs reported in 2025", "", legend = FALSE) %>% layout(xaxis = list(tickformat = ".0%"))
 ```
 
 ### What it shows {data-width=360}
 
 * Real complaints. `r brand_d$brand[nrow(brand_d)]` is highest: owners reported `r pct(max(brand_d$rate), 0)` of its car and part pairs in 2025.
-* **This is not a quality ranking.** Brands that sell more cars collect more complaints, and we have no sales numbers.
+* **This is not a quality ranking.** Brands that sell more cars collect more complaints, and we have no sales numbers. Brands listed as many trims also spread their complaints over more rows.
+* Thin lines are 95% ranges. Most overlap, so the order is uncertain.
 
 Row {data-height=560}
 ---------------------------------------------------------------------
@@ -922,7 +941,7 @@ Row {data-height=560}
 ### Failures by body type (vPIC) {data-width=640}
 
 ```{r eda-body}
-body_d %>% filter(part %in% parts_n$part[1:8]) %>% mutate(part = factor(part, parts_n$part[1:8])) %>%
+body_d %>% filter(part %in% parts_n$part[1:8]) %>% left_join(select(body_cars, body, cars), by = "body") %>% mutate(part = factor(part, parts_n$part[1:8]), body = paste0(body, " (", cars, " cars)")) %>%
   plot_ly(x = ~part, y = ~rate, color = ~body, colors = GROUPS[1:4], type = "bar", hovertemplate = "%{x}: %{y:.0%}<extra>%{fullData.name}</extra>") %>%
   styled("", "Cars reported in 2025", pct_y = TRUE) %>% textured()
 ```
@@ -997,7 +1016,7 @@ Row {data-height=330}
 
 <div class="callout">
 
-**Answer.** Yes. We reject H₀ (F = `r f(av_1$table[1, 4], 1)`, p `r pval(av_1$table[1, 5])`). The type of part explains `r pct(av_r2, 0)` of the variation. `r av_med$part[1]` and `r tolower(av_med$part[2])` get the most reports, and `r tolower(tail(av_med$part, 1))` the fewest.
+**Answer.** `r if (av_1$table[1, 5] < 0.05) "Yes. We reject H₀" else "We can't reject H₀"` (F = `r f(av_1$table[1, 4], 1)`, p `r pval(av_1$table[1, 5])`). The type of part explains about `r pct(av_r2, 0)` of the variation (`r pct(av_r2_range[1], 0)` to `r pct(av_r2_range[2], 0)` over 1,000 random draws). `r av_med$part[1]` and `r tolower(av_med$part[2])` get the most reports, and `r tolower(tail(av_med$part, 1))` the fewest.
 
 </div>
 
@@ -1031,13 +1050,13 @@ plot_ly(av %>% mutate(part = factor(part, rev(as.character(av_med$part)))), x = 
 Row {data-height=400}
 ---------------------------------------------------------------------
 
-### QQ plot: raw counts (fails) {data-width=333}
+### QQ plot: raw counts (`r tolower(ok_p(av_checks$shapiro_p[1]))`s) {data-width=333}
 
 ```{r anova-qq-raw}
 qq_plot(av_raw, RED)
 ```
 
-### QQ plot: the version we used (passes) {data-width=333}
+### QQ plot: the version we used (`r tolower(ok_p(av_checks$shapiro_p[3]))`es) {data-width=333}
 
 ```{r anova-qq}
 qq_plot(resid(av_1$m), GOLD)
@@ -1056,8 +1075,7 @@ Row {data-height=430}
 ### Does it meet the assumptions? {data-width=600}
 
 ```{r anova-checks}
-ok <- function(p) ifelse(p >= 0.05, "Pass", "Fail")
-av_checks %>% transmute(Version, `Shapiro-Wilk W` = f(W, 3), `Normal residuals? (p)` = paste0(ok(shapiro_p), " (", pval(shapiro_p), ")"), `Levene F` = f(levene_F, 2), `Equal variance? (p)` = paste0(ok(levene_p), " (", pval(levene_p), ")"),
+av_checks %>% transmute(Version, `Shapiro-Wilk W` = f(W, 3), `Normal residuals? (p)` = paste0(ok_p(shapiro_p), " (", pval(shapiro_p), ")"), `Levene F` = f(levene_F, 2), `Equal variance? (p)` = paste0(ok_p(levene_p), " (", pval(levene_p), ")"),
                         `Independent rows?` = c("Fail", "Handled by blocks", "Pass")) %>% nice_kbl() %>% column_spec(1, bold = TRUE) %>% row_spec(3, background = "#5E3214")
 ```
 
@@ -1069,7 +1087,8 @@ av_checks %>% transmute(Version, `Shapiro-Wilk W` = f(W, 3), `Normal residuals? 
 * **Log scale:** log(reports + 1) tames the few huge counts. We used the `r av_m` models with at least 100 reports.
 * **Independence:** each model has a count for all `r av_k` parts, and those are related. So each model was given one part at random.
 * **Not a lucky draw?** We repeated it 1,000 times. H₀ was rejected in `r pct(mean(av_many$p < 0.05), 0)` of draws, but both assumption tests passed in only `r pct(mean(av_many$shapiro_p >= 0.05 & av_many$levene_p >= 0.05), 0)`.
-* **Backups agree.** Welch's ANOVA doesn't need equal variance (p `r pval(av_1$welch)`). Friedman's test needs no normality and uses all rows (p `r pval(av_fried$p.value)`).
+* **Using all rows agrees.** With the car model as a block, F = `r f(av_block[[4]], 0)` (p `r pval(av_block[[5]])`), though those residuals fail the checks.
+* **Backups agree too.** Welch's ANOVA doesn't need equal variance (p `r pval(av_1$welch)`). Friedman's test needs no normality and uses all rows (p `r pval(av_fried$p.value)`).
 
 Metrics Guide
 =====================================================================
@@ -1122,7 +1141,7 @@ kpi_tiles(tile("Penalized logistic PR AUC", f(T_log$`PR AUC`, 3), paste("Main mo
           tile("Z score PR AUC", f(T_z$`PR AUC`, 3), "Baseline 1"))
 ```
 
-<div class="callout">**Answer.** Yes. The model catches `r pct(T_log$Recall, 0)` of the parts that failed in 2025, and `r pct(T_log$Precision, 0)` of its flags are right. Every overall metric in the scorecard below is at least `r f(floor(worst * 100) / 100)`. Rare parts score lower: `r tolower(by_part$Part[which.min(by_part$"PR AUC")])` get a PR AUC of `r f(min(by_part$"PR AUC"))`.</div>
+<div class="callout">**Answer.** Yes. The model catches `r pct(T_log$Recall, 0)` of the parts that failed in 2025, and `r pct(T_log$Precision, 0)` of its flags are right. A plain logistic regression on five inputs already reaches a PR AUC of `r f(simple_ap, 3)`, so most of the skill comes from simple history. Rare parts score lower: `r tolower(by_part$Part[which.min(by_part$"PR AUC")])` get a PR AUC of `r f(min(by_part$"PR AUC"))`.</div>
 
 ### In plain terms {data-width=360}
 
@@ -1312,7 +1331,7 @@ kpi_tiles(tile("Most often reported", by_part$Part[1], paste0("On ", pct(by_part
           tile("First guess right", pct(topk$`First guess right`[3], 0), "Names the car's most reported part", "accent"))
 ```
 
-<div class="callout">**Answer.** The model gets the order of the `r n_parts` part types almost right (rank correlation `r f(part_cor)`). For a car with a failure in 2025, its three best guesses include the most reported part `r pct(topk$"Right within three guesses"[3], 0)` of the time.</div>
+<div class="callout">**Answer.** The model gets the order of the `r n_parts` part types almost right (rank correlation `r f(part_cor)`), but so does simply reusing the 2024 order (`r f(cor(tapply(valid$y, valid$part, mean), tapply(test$y, test$part, mean), method = "spearman"))`). For a car with a failure in 2025, its three best guesses include the most reported part `r pct(topk$"Right within three guesses"[3], 0)` of the time, against `r pct(topk$"Right within three guesses"[2], 0)` for last year's most reported parts. When parts tie, any of them counts.</div>
 
 ### Guessing the part {data-width=360}
 
@@ -1336,7 +1355,7 @@ plot_ly(bp, y = ~Part) %>% add_segments(x = ~Predicted, xend = ~Actual, yend = ~
 ### Watchlist: the most at-risk car for each part {data-width=440}
 
 ```{r parts-watch}
-watch %>% transmute(Car = nice_car(car), Part = as.character(part), `Reports, last 12 months` = part_12m, ` ` = paste0("<div class='bar'><span style='width:", round(100 * p), "%'></span></div>"), Chance = ifelse(p > 0.995, "> 99%", pct(p, 0))) %>%
+watch %>% transmute(Car = htmltools::htmlEscape(nice_car(car)), Part = as.character(part), `Reports, last 12 months` = part_12m, ` ` = paste0("<div class='bar'><span style='width:", round(100 * p), "%'></span></div>"), Chance = ifelse(p > 0.995, "> 99%", pct(p, 0))) %>%
   kbl(format = "html", escape = FALSE, caption = paste0("Chance of a new report in the 12 months after ", format(AS_OF, "%B %d, %Y"))) %>%
   kable_styling(bootstrap_options = c("hover", "condensed"), full_width = TRUE, font_size = 13)
 ```
@@ -1377,7 +1396,7 @@ Row {data-height=430}
 
 **Answer.** There is a sign of a link, but not proof of a cause.
 
-* **Earlier failures:** after an electrical problem, an engine report is `r round(100 * why_row("Electrical system")$effect)` points more likely than for similar cars without one. But unrelated parts, such as seats, also show about `r round(100 * why_net$check)` points.
+* **Earlier failures:** cars with an electrical report were `r round(100 * why_row("Electrical system")$effect)` points more likely to get an engine report the next year than similar cars without one. But unrelated parts, such as seats, also show about `r round(100 * why_net$check)` points.
 * **Serious vs. minor:** engine complaints involve a crash or fire `r f(serious_of("Engine") / serious_of("Windows and wipers"), 0)` times as often as wiper complaints. Counting serious parts for more did not improve the predictions.
 
 </div>
@@ -1392,7 +1411,9 @@ Row {data-height=430}
 | **Treated** | Cars with an electrical report in `r WHY_YEAR` |
 | **Control (untreated)** | Similar cars with none in `r WHY_YEAR` |
 
-**Result:** `r if (why_row("Electrical system")$p < 0.05) "we reject H₀" else "we can't reject H₀"` (McNemar's test, p = `r pval(why_row("Electrical system")$p)`). An engine report followed for `r pct(why_row("Electrical system")$Treated, 0)` of treated and `r pct(why_row("Electrical system")$Control, 0)` of control cars.
+**Result:** an engine report followed for `r pct(why_row("Electrical system")$Treated, 0)` of treated and `r pct(why_row("Electrical system")$Control, 0)` of control cars. The two groups `r if (why_row("Electrical system")$p < 0.05) "differ" else "don't clearly differ"` (McNemar's test, p `r sub("^0", "= 0", pval(why_row("Electrical system")$p))`).
+
+`r if (any(why_checks_p < 0.05)) "**But this doesn't let us reject H₀.** Over six years the same test also flags parts that shouldn't matter, so the gap may not be caused by the problem itself." else "The same test finds nothing for unrelated parts, which supports rejecting H₀."`
 
 Row {data-height=470}
 ---------------------------------------------------------------------
@@ -1412,8 +1433,8 @@ why_e %>% mutate(label = fct_rev(factor(paste0(ifelse(part %in% WHY[3:4], "Check
 
 * **Red** is the main test: one row per car. **Gold** repeats it for six years, which narrows the ranges.
 * **The checks should sit at zero.** Seats and wipers shouldn't break an engine, yet over six years they average `r pts(why_net$check)` points. That part is probably popularity.
-* **What is left:** electrical minus the checks is `r pts(why_net$effect)` points (95% range `r pts(why_net$low)` to `r pts(why_net$high)`).
-* Our first version compared cars less carefully and found +19 for seats. It used history from the same year as the problem.
+* **What is left:** electrical minus the checks is `r pts(why_net_1$effect)` points in `r WHY_YEAR` (95% range `r rng(why_net_1)``r if (why_net_1$low <= 0) ", so it could be zero"`) and `r pts(why_net$effect)` over six years (`r rng(why_net)`).
+* **Same complaint?** Many electrical complaints also name the engine. For cars with no engine report that year, the gap is `r pts(why_strict$effect)` points (`r rng(why_strict)`, six years)`r if (why_strict$low <= 0) ", which could also be zero"`.
 
 Row {data-height=480}
 ---------------------------------------------------------------------
@@ -1432,7 +1453,7 @@ why_1$balance %>% mutate(Feature = fct_rev(fct_inorder(Feature))) %>% pivot_long
 2. **Match.** Pair each car with the closest one from the other group, within 0.2 SDs of logit e(x).
 3. **Compare.** Average the difference within pairs: Σ(Yₜ − Y꜀) / pairs.
 
-* The gap fell from up to `r f(max(abs(why_1$balance$Before)), 1)` to `r f(max(abs(why_1$balance$After)), 2)` SDs. Below 0.1 (dashed line) counts as balanced.
+* The gap fell from up to `r f(max(abs(why_1$balance$Before)), 1)` to `r f(max(abs(why_1$balance$After)), 2)` SDs. Below 0.1 (dashed line) counts as balanced`r if (max(abs(why_1$balance$After)) >= 0.1) ", so matching just misses that for one feature"`.
 * `r why_row("Electrical system")$Pairs` of `r comma(why_1$n_treated)` treated cars found a match. The result only speaks for cars like those.
 
 Row {data-height=460}
@@ -1441,18 +1462,18 @@ Row {data-height=460}
 ### Does it follow the rules, including SUTVA? {data-width=1000}
 
 ```{r why-rules}
-tribble(~Rule, ~`What it means`, ~`What we checked`, ~Verdict,
+rules <- tribble(~Rule, ~`What it means`, ~`What we checked`, ~Verdict,
   "Random assignment", "A coin flip decides who is treated.", "Not possible: nobody assigns car problems. Matching imitates it, but only for what we measured.", "Not met",
-  "SUTVA 1: no interference", "One car’s problem doesn’t change another car’s outcome.", paste0("Electrical reports on other model years of the same model shifted untreated cars by ", pts(why_spill[["effect"]]), " points (p = ", pval(why_spill[["p"]]), "). News and recalls could still link cars."), "No clear violation",
-  "SUTVA 2: one version of treatment", "Every treated car gets the same treatment.", paste0("It varies. The effect is ", paste0(pts(why_dose$effect), " points with ", why_dose$dose, collapse = ", "), " electrical reports, and an electrical problem can be many things."), "Not met",
+  "SUTVA 1: no interference", "One car’s problem doesn’t change another car’s outcome.", paste0("Electrical reports on other model years of the same model shifted untreated cars by ", pts(why_spill$effect), " points (95% range ", rng(why_spill), "). That range is too wide to rule it out."), if (why_spill$low > 0 | why_spill$high < 0) "Not met" else "Not detected",
+  "SUTVA 2: one version of treatment", "Every treated car gets the same treatment.", paste0("It varies: ", paste0(pts(why_dose$effect), " points (", rng(why_dose), ") with ", why_dose$dose, collapse = ", "), " electrical reports. An electrical problem can also be many things."), "Not met",
   "One row per car", "A car is treated or control, never both.", paste0("True for the ", WHY_YEAR, " test. In the six-year version cars repeat, so whole car models are redrawn for the ranges."), "Met",
   "Overlap", "Every car could have been in either group.", paste0("Only ", pct(why_row("Electrical system")$Pairs / why_1$n_treated, 0), " of treated cars had a similar untreated car."), "Partly met",
-  "Nothing important left out", "No hidden cause of both problems.", paste0("The check parts should show 0 but show ", pts(why_net$check), ". We have no sales numbers."), "Not met",
-  "No false alarms", "A fake treatment should do nothing.", paste0("We gave out fake treatments at random 100 times. ", round(100 * why_fake), " gave a significant result (about 5 or fewer is fine)."), "Met"
-) %>% nice_kbl() %>% column_spec(1, bold = TRUE, width = "15em") %>% column_spec(4, bold = TRUE, width = "9em")
+  "Nothing important left out", "No hidden cause of both problems.", paste0("The check parts should show 0 but show ", pts(why_net$check), ". We have no sales numbers."), if (any(why_checks_p < 0.05)) "Not met" else "Not detected",
+  "The code invents nothing", "A fake treatment should do nothing.", paste0("We gave out fake treatments at random 100 times. ", round(100 * why_fake), " gave a significant result (about 5 or fewer is fine). This tests the code, not hidden causes."), if (why_fake <= 0.05) "Met" else "Not met")
+rules %>% nice_kbl() %>% column_spec(1, bold = TRUE, width = "15em") %>% column_spec(4, bold = TRUE, width = "9em")
 ```
 
-**So this can't prove a cause.** Three rules are not met, and no method can fix that without a real experiment or better data. Sales numbers and repair records would help most.
+**So this can't prove a cause.** `r sum(rules$Verdict == "Not met")` of the `r nrow(rules)` rules are not met, and no method can fix that without a real experiment or better data. Sales numbers and repair records would help most.
 
 Row {data-height=330}
 ---------------------------------------------------------------------
@@ -1460,14 +1481,15 @@ Row {data-height=330}
 ### One problem or several? {data-width=560}
 
 ```{r why-table}
-why_combo %>% transmute(`Problem in 2024` = Problem, Pairs, Treated = pct(Treated, 0), Control = pct(Control, 0), `Extra chance (points)` = pts(effect), `95% range` = rng(why_combo), `p-value` = pval(p)) %>%
+why_combo %>% transmute(`Problem in 2024` = Problem, Pairs, Treated = pct(Treated, 0), Control = pct(Control, 0), `Extra chance (points)` = pts(effect), `95% range` = rng(why_combo), `p-value` = pval(p), `Balance gap` = f(gap)) %>%
   nice_kbl(caption = "Engine report in 2025. Control cars had neither problem")
 ```
 
 ### What it shows {data-width=440}
 
-* **One problem already shows** a higher chance (fuel alone is borderline), and two add up to more. Both together (`r pts(why_combo$effect[3])`) is close to the two added (`r pts(sum(why_combo$effect[1:2]))`).
-* These include the points that the check parts also show, and the ranges are wide.
+* **Only both together clearly stand out** (`r pts(why_combo$effect[3])` points). The range for `r str_flatten_comma(tolower(why_combo$Problem[why_combo$low <= 0]), " and for ")` includes zero.
+* The ranges are too wide to say whether two problems simply add up or make each other worse.
+* The balance gap is above 0.1 for `r str_flatten_comma(tolower(why_combo$Problem[why_combo$gap > 0.1]), " and ")`, so read `r if (sum(why_combo$gap > 0.1) > 1) "those rows" else "that row"` with care. All rows include the points that the check parts also show.
 * **Owners' view:** `r pct(1 - parts_named, 0)` of complaints name one type of part and `r pct(parts_named, 0)` name several. That does not show which broke first.
 
 Row {data-height=430}
@@ -1493,14 +1515,16 @@ Row {data-height=560}
 ### How serious is each type of part? {data-width=640}
 
 ```{r why-serious-plot}
-plot_ly(serious, x = ~share, y = ~fct_inorder(part), type = "bar", orientation = "h", marker = list(color = RUST), text = ~pct(share, 1), textposition = "outside", textfont = list(color = TEXT), cliponaxis = FALSE,
-        customdata = ~reports, hovertemplate = "%{y}: %{x:.1%} of %{customdata:,} complaints<extra></extra>") %>%
-  styled("Complaints with a crash or fire", "", legend = FALSE) %>% layout(xaxis = list(tickformat = ".0%"))
+plot_ly(serious, y = ~fct_inorder(part), x = ~fire, type = "bar", orientation = "h", name = "Fire", marker = list(color = RED), customdata = ~reports, hovertemplate = "%{y}: fire in %{x:.1%} of %{customdata:,} complaints<extra></extra>") %>%
+  add_trace(x = ~share - fire, name = "Crash, no fire", marker = list(color = GOLD, pattern = list(shape = "/", fgcolor = CARD, bgcolor = GOLD, size = 7, solidity = 0.25)), hovertemplate = "%{y}: crash without fire in %{x:.1%} of %{customdata:,} complaints<extra></extra>") %>%
+  add_text(x = ~share, y = ~fct_inorder(part), text = ~pct(share, 1), textposition = "middle right", textfont = list(color = TEXT), marker = NULL, showlegend = FALSE, hoverinfo = "skip", hovertemplate = NULL, inherit = FALSE) %>%
+  styled("Complaints with a crash or fire", "") %>% layout(barmode = "stack", xaxis = list(tickformat = ".0%"))
 ```
 
 ### What it shows {data-width=360}
 
 * **Serious means a crash or fire.** The bars use complaints up to 2023 that name only this part.
+* **Different harm:** engine cases are mostly fires and airbag cases mostly crashes. A crash may be why the part was reported, not its result.
 * **Do serious parts matter more?** We predicted 2025 reports from the part's own history, then added the car's other problems:
 
 | Added | PR AUC |
@@ -1525,7 +1549,7 @@ tribble(~Question, ~Answer, ~Evidence,
   "Which types of part fail most?", paste(by_part$Part[1:3], collapse = ", "), paste0("Reported on ", pct(by_part$Actual[1], 0), ", ", pct(by_part$Actual[2], 0), " and ", pct(by_part$Actual[3], 0), " of cars in 2025"),
   "Which model works, and why?", "Penalized logistic regression", paste0("Failures repeat, and scaled report counts, car age and type of part capture that. The penalty keeps many combined features in check. PR AUC: ", f(T_log$`PR AUC`, 3), " vs. ", f(T_bic$`PR AUC`, 3), " with BIC and ", f(T_rf$`PR AUC`, 3), " for the forest"),
   "Does vPIC help?", "It improves the fit, but barely the scores", paste0(sum(kept %in% vpic_x), " of 10 vPIC features stay after BIC, which falls by ", f(bic_without_vpic - now$bic, 0), " with them. Past reports carry most of the signal"),
-  "Can we say why a part fails?", "Only a hint, not proof", paste0("An electrical problem adds ", round(100 * why_row("Electrical system")$effect), " points to the chance of an engine report. About ", round(100 * why_net$check), " of those also appear for unrelated parts"),
+  "Can we say why a part fails?", "Only a hint, not proof", paste0("Cars with an electrical report were ", round(100 * why_row("Electrical system")$effect), " points more likely to get an engine report the next year. Unrelated parts also show about ", round(100 * why_net$check), " points"),
   "Do some types of part get more reports?", "Yes", paste0("ANOVA: F = ", f(av_1$table[1, 4], 1), ", p ", pval(av_1$table[1, 5]), ". ", av_med$part[1], " and ", tolower(av_med$part[2]), " lead")
 ) %>% nice_kbl() %>% column_spec(1:2, bold = TRUE)
 ```

@@ -23,6 +23,14 @@ def test_expected_count_mismatch_names_the_table(con, csv_dir):
                   "TABLES": "suppliers", "EXPECTED_COUNTS": "suppliers:4"})
 
 
+def test_failed_count_check_keeps_the_previous_load(con, csv_dir):
+    config = {"TARGET_DATABASE": DB, "CSV_BASE_URL": str(csv_dir), "TABLES": "suppliers", "MOTHERDUCK_FLIGHT_RUN_ID": "good"}
+    run(con, config)
+    with pytest.raises(RuntimeError, match="expected 4, loaded 3"):
+        run(con, {**config, "EXPECTED_COUNTS": "suppliers:4", "MOTHERDUCK_FLIGHT_RUN_ID": "bad"})
+    assert con.execute(f'SELECT DISTINCT _run_id FROM "{DB}".bronze.suppliers').fetchall() == [("good",)]
+
+
 def test_tables_filter_loads_only_named_tables(con, csv_dir):
     audit = run(con, {"TARGET_DATABASE": DB, "CSV_BASE_URL": str(csv_dir), "TABLES": "suppliers"})
     assert [a["table_name"] for a in audit] == ["suppliers"]

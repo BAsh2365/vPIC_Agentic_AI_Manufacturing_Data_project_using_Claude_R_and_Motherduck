@@ -34,6 +34,12 @@ def mirrored_counts(con) -> dict[str, int]:
     return counts
 
 
+def tracked_tables(con, log: str = "vpic_mirror.main.flight_tracker") -> int:
+    """How many tables the latest run logged. The log keeps every past run, so older rows must not count."""
+    return con.execute(f"SELECT count(DISTINCT source_table) FROM {log} "
+                       f"WHERE run_id = (SELECT arg_max(run_id, finished_at) FROM {log})").fetchone()[0]
+
+
 def main() -> None:
     with EXPECTED.open(newline="") as f:
         expected = {r["table_name"]: int(r["row_count"]) for r in csv.DictReader(f)}
@@ -41,9 +47,9 @@ def main() -> None:
     if not con.execute("SELECT count(*) FROM MD_ALL_DATABASES() WHERE alias = 'vpic_mirror'").fetchone()[0]:
         sys.exit("database vpic_mirror does not exist: run run_mirror.ps1 first")
     problems = compare(expected, mirrored_counts(con))
-    tracked = con.execute("SELECT count(*) FROM vpic_mirror.main.flight_tracker").fetchone()[0]
+    tracked = tracked_tables(con)
     if tracked < len(expected):
-        problems.append(f"flight_tracker has {tracked} rows, expected at least {len(expected)}")
+        problems.append(f"the latest run logged {tracked} tables, expected {len(expected)}")
     if problems:
         print("\n".join(problems))
         sys.exit(1)
