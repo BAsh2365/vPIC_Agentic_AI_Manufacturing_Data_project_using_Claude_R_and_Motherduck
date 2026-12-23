@@ -1,0 +1,172 @@
+# vPIC Agentic ML Project
+
+Joining large datasets from different sources into one platform, with an AI coding agent, and turning them into a dashboard.
+
+The project copies the US government's vehicle database (vPIC, 11 million rows) and a synthetic ERP purchasing system (727,000 rows) into [MotherDuck](https://motherduck.com/). It cleans them in bronze, silver and gold layers, then uses R to predict which car parts owners will report as failing. [Claude Code](https://code.claude.com/docs) wrote most of the code, working from plans, tests and rules set by the project owner.
+
+![Architecture: vPIC in PostgreSQL and synthetic finance CSVs are loaded by Claude Code, Python and MotherDuck, then feed the medallion layers and Dives, and finally an R flexdashboard](docs/architecture.webp)
+
+> **Two details the diagram leaves out.** The dashboard also uses owner complaints and recalls from NHTSA's public API, which were added later as the outcome to predict. It reads the MotherDuck tables themselves. The Dives are for exploring and checking the data.
+
+## What this project practices
+
+| Topic | How it is used here |
+|---|---|
+| Agentic data engineering | Claude Code writes, runs and checks the pipeline. The owner sets the goals, makes the decisions and approves pushes |
+| Importing from different sources | A PostgreSQL database, CSV files and a web API, brought together |
+| Modeling an ERP system | Suppliers, purchase orders, receipts, invoices, payments and ledger entries, linked to real vPIC IDs |
+| Medallion architecture | Raw bronze, cleaned silver and ready-to-use gold tables |
+| Learning MotherDuck | Flights (data loads), Dives (data apps), the MCP server and DuckDB SQL |
+| Machine learning in R | Four models compared on a year they never saw, in a flexdashboard |
+| Working safely with an agent | Skills, written context, guardrails and automated tests |
+
+## The data
+
+| Source | Real? | Size | How it gets in |
+|---|---|---|---|
+| [NHTSA vPIC](https://vpic.nhtsa.dot.gov/), restored in PostgreSQL | Yes | 97 tables, 10,997,188 rows | MotherDuck's Postgres recipe, run locally |
+| ERP purchasing data | **No, synthetic** | 9 CSV files, 727,086 rows | A MotherDuck Flight that reads the CSVs from this repo |
+| [NHTSA complaints and recalls API](https://api.nhtsa.gov/complaints/complaintsByVehicle?make=honda&model=accord&modelYear=2016) | Yes | 311,592 complaints on 1,950 cars | `dashboard/fetch_nhtsa.py`, saved as parquet files |
+
+The synthetic data joins to vPIC through real manufacturer, make, model and country IDs. The generator adds errors on purpose, such as typos, mixed date formats and duplicates, and logs each one. That log is the answer key for testing the cleaning.
+
+## Medallion layers
+
+| Layer | What it holds | Check |
+|---|---|---|
+| **Bronze** | The CSVs as loaded, with every column kept as text | Row counts must match the expected counts |
+| **Silver** | Fixed types, dates, amounts, names and duplicates, plus a log of every change | Finds all 34,193 errors the generator logged. Those that can't be fixed are flagged or left empty |
+| **Gold** | Receipts, failure rates, a modeling table, a plant budget and supplier options | Tests recompute the results separately |
+
+`vpic_mirror` is a separate MotherDuck database with the 97 vPIC tables, unchanged. Silver uses it to check IDs, and the dashboard uses it for engine size, body type and other vehicle details.
+
+## The dashboard
+
+**Question:** will owners report this type of part failing on this car in the next 12 months?
+
+Results on 31,994 car and part pairs from 2025, which the models never saw:
+
+| Model | PR AUC | ROC AUC | F1 | Kappa |
+|---|---|---|---|---|
+| No skill | 0.240 | 0.500 | 0.387 | 0.000 |
+| Z score of last year's reports | 0.621 | 0.782 | 0.635 | 0.517 |
+| Random forest | 0.785 | 0.899 | 0.698 | 0.596 |
+| Logistic regression, features chosen by BIC | 0.785 | 0.900 | 0.695 | 0.596 |
+| **Penalized logistic regression (main model)** | **0.787** | **0.901** | 0.697 | **0.602** |
+
+The last three models are nearly tied, and the main model's small PR AUC lead over the other two could be luck.
+
+To view it, download [`Supplier_Anomaly_Dashboard.html`](dashboard/Supplier_Anomaly_Dashboard.html) and open it in a browser. GitHub shows only its code. The source is [`Supplier_Anomaly_Dashboard.Rmd`](dashboard/Supplier_Anomaly_Dashboard.Rmd).
+
+**Keep in mind**
+
+- A complaint is not a confirmed defect, and popular cars collect more complaints. This is not a ranking of car quality.
+- The purchasing data is synthetic, so its supplier results say nothing about real companies.
+
+## How Claude Code was used
+
+| Practice | In this project |
+|---|---|
+| **Skills** | [Superpowers](https://github.com/obra/superpowers) for carrying out plans step by step and writing tests first, and a data visualization skill for the charts |
+| **Context** | A [written plan](docs/superpowers/plans/2026-12-22-motherduck-bronze-ingest.md) with the goal, decisions, limits and expected row counts |
+| **Tools** | The MotherDuck MCP server, so the agent could query the data and check its own work |
+| **Guardrails** | Passwords and tokens stay out of the repo, Postgres is read through a read-only role, and the owner approves pushes |
+| **Code checks** | 91 automated tests, row counts for every loaded table, and model scores recomputed in Python |
+| **Honesty rules** | Cite sources, challenge assumptions, never invent data, and say when a result could be luck |
+
+What worked for a small data project:
+
+1. Write the plan and the expected results before any code.
+2. Give the agent a way to check itself, such as row counts, tests or an answer key.
+3. Build one layer at a time, and review it before starting the next.
+4. Question good results. Rejected deliveries in the synthetic data turned out to be random, so the project switched to predicting real complaints.
+
+## Run it yourself
+
+You need Python 3.10 or later, R, a MotherDuck account, and PostgreSQL with vPIC restored in it. Commands are for PowerShell, from the repo folder. Set `MOTHERDUCK_TOKEN` as an environment variable first, and never save it in a file here.
+
+```powershell
+pip install -r requirements-dev.txt
+python -m pytest tests
+
+# 1. Bronze: load the CSVs with a Flight
+python flights/finance_csv_bronze/deploy_flight.py --name finance_csv_bronze --csv-base-url https://raw.githubusercontent.com/BAsh2365/vPIC_Agentic_ML_project/main/data/finance_csv --run
+
+# 2. vPIC: create the read-only role with create_readonly_role.sql, then copy and check the tables
+powershell -ExecutionPolicy Bypass -File flights/postgres_mirror/run_mirror.ps1
+python flights/postgres_mirror/verify_mirror.py
+
+# 3. Silver and gold
+python silver/build_silver.py
+python gold/build_gold.py
+
+# 4. Dashboard data
+python dashboard/fetch_nhtsa.py
+python dashboard/export_motherduck.py
+```
+
+The dashboard's data files are already in the repo, so you can also skip straight to knitting `dashboard/Supplier_Anomaly_Dashboard.Rmd` in RStudio. It takes about 4 minutes. The R packages are listed under [Sources](#sources).
+
+## Project structure
+
+```text
+.
+├── data/finance_csv/            Synthetic ERP data: 9 compressed CSV files
+├── scripts/
+│   ├── generate_finance.py      Creates the synthetic data
+│   └── vpic_ids.json            Real vPIC IDs it uses
+├── flights/
+│   ├── finance_csv_bronze/      Flight that loads the CSVs into bronze
+│   └── postgres_mirror/         Copies vPIC from PostgreSQL to MotherDuck
+├── silver/                      Cleaning rules (SQL) and build script
+├── gold/                        Analysis tables (SQL) and build script
+├── dives/                       Four MotherDuck Dives: vPIC, bronze, silver, gold
+├── dashboard/
+│   ├── Supplier_Anomaly_Dashboard.Rmd    Models, plots and text
+│   ├── Supplier_Anomaly_Dashboard.html   The finished dashboard
+│   ├── fetch_nhtsa.py           Downloads complaints and recalls
+│   ├── export_motherduck.py     Copies MotherDuck tables for R
+│   ├── sql/                     The queries it runs
+│   └── data/                    Parquet files the dashboard reads
+├── tests/                       Automated tests and expected row counts
+└── docs/                        Architecture diagram and the plan
+```
+
+## Sources
+
+### Data (primary)
+
+* NHTSA. *Complaints and recalls API*. <https://api.nhtsa.gov/complaints/complaintsByVehicle?make=honda&model=accord&modelYear=2016>
+* NHTSA. *Product Information Catalog and Vehicle Listing (vPIC)*. <https://vpic.nhtsa.dot.gov/>
+
+### DuckDB and MotherDuck (official documentation)
+
+* DuckDB. *Combining Schemas*. <https://duckdb.org/docs/2.0/data/multiple_files/combining_schemas>
+* DuckDB. *How-to Guides*. <https://duckdb.org/docs/2.0/guides/>
+* MotherDuck. *Using MotherDuck at MotherDuck: Loading Data from Postgres with DuckDB*. <https://motherduck.com/blog/pg%20to%20motherduck%20at%20motherduck/>
+* MotherDuck. *R*. <https://motherduck.com/docs/integrations/language-apis-and-drivers/r/>
+
+### Methods (primary)
+
+* Rao, J. N. K., & Scott, A. J. (1984). On chi-squared tests for multiway contingency tables with cell proportions estimated from survey data. *Annals of Statistics, 12*(1), 46–60. <https://doi.org/10.1214/aos/1176346391>
+* Liang, K.-Y., & Zeger, S. L. (1986). Longitudinal data analysis using generalized linear models. *Biometrika, 73*(1), 13–22. <https://doi.org/10.1093/biomet/73.1.13>
+* Friedman, J., Hastie, T., & Tibshirani, R. (2010). Regularization paths for generalized linear models via coordinate descent. *Journal of Statistical Software, 33*(1). <https://doi.org/10.18637/jss.v033.i01>
+* Schwarz, G. (1978). Estimating the dimension of a model. *Annals of Statistics*, 6(2), 461–464. <https://doi.org/10.1214/aos/1176344136>
+* Wilks, S. S. (1938). The large-sample distribution of the likelihood ratio for testing composite hypotheses. *Annals of Mathematical Statistics*, 9(1), 60–62. <https://doi.org/10.1214/aoms/1177732360>
+* Breiman, L. (2001). Random forests. *Machine Learning*, 45, 5–32. <https://doi.org/10.1023/A:1010933404324>
+* Saito, T., & Rehmsmeier, M. (2015). The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets. *PLOS ONE*. <https://doi.org/10.1371/journal.pone.0118432>
+* DeLong, E. R., DeLong, D. M., & Clarke-Pearson, D. L. (1988). Comparing the areas under two or more correlated ROC curves. *Biometrics*, 44(3), 837–845. <https://doi.org/10.2307/2531595>
+
+### Guides (secondary and tertiary)
+
+* Schiettekatte, N., Brandl, S., & Casey, J. (2022). *fishualize: Color palettes based on fish species*. R package version 0.2.3. <https://doi.org/10.32614/CRAN.package.fishualize>
+* Plotly. *Example apps*, used as the visual model for the dashboard. <https://plotly.com/examples/>
+
+**R packages:** [duckdb](https://CRAN.R-project.org/package=duckdb), [glmnet](https://CRAN.R-project.org/package=glmnet), [ranger](https://CRAN.R-project.org/package=ranger), [pROC](https://CRAN.R-project.org/package=pROC), [cluster](https://CRAN.R-project.org/package=cluster), [plotly](https://CRAN.R-project.org/package=plotly), [flexdashboard](https://CRAN.R-project.org/package=flexdashboard), [tidyverse](https://CRAN.R-project.org/package=tidyverse), [kableExtra](https://CRAN.R-project.org/package=kableExtra), [DT](https://CRAN.R-project.org/package=DT).
+
+### AI assistance
+
+* Anthropic. *Claude Code* (agentic coding tool), with Claude Opus 5.6. Used for the pipeline, tests, SQL, Dives, R models, dashboard and this README, directed and reviewed by Bhargav Ashok. Commits made with it carry a `Co-Authored-By: Claude` line. <https://code.claude.com/docs>
+* Anthropic. *Claude Opus 5.5*. Used with a Python script to create the synthetic purchasing data.
+* Vincent, J. *Superpowers* (skills for coding agents). <https://github.com/obra/superpowers>
+* MotherDuck. *MCP server*, which connects the agent to the data. <https://motherduck.com/docs/sql-reference/mcp/>
