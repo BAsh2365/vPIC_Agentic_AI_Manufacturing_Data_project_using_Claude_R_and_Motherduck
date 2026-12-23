@@ -7,18 +7,18 @@ output:
     vertical_layout: scroll
     theme:
       version: 4
-      bg: "#111812"
-      fg: "#E3EAE5"
-      primary: "#2BB673"
-      secondary: "#9DAAA1"
-      info: "#2BB673"
-      navbar-bg: "#050806"
+      bg: "#241611"
+      fg: "#F2E3D5"
+      primary: "#FE2A02"
+      secondary: "#C2AC9C"
+      info: "#D5AE06"
+      navbar-bg: "#170D09"
 ---
 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, comment = NA)
 
-# install.packages(c("duckdb", "isotree"))   # run once if these are missing
+# install.packages(c("duckdb", "isotree", "fishualize"))   # run once if these are missing
 library(flexdashboard)
 library(DBI)
 library(duckdb)
@@ -33,12 +33,18 @@ library(isotree)                       # isolation forest
 library(cluster)
 library(glmnet)                        # logistic regression with penalties
 library(pROC)
+library(fishualize)                    # color palette
 
 SEED    <- 4654
 B_BOOT  <- 1000                        # bootstrap resamples
 N_CORES <- max(1, min(6, parallel::detectCores() - 2), na.rm = TRUE)
-# Green and black. TEXT is also used for neutral marks
-TEXT <- "#E3EAE5"; ACCENT <- "#1FA45B"; GREY <- "#8E9A92"; VIOLET <- "#8F6FD0"; AMBER <- "#C98A1B"; BLUE <- "#3F8FD9"; RED <- "#D4574E"; TEAL <- "#1C9AA8"; CARD <- "#111812"; GRID <- "#243128"
+# Colors: fishualize palette "Hexagrammos_lagocephalus" (dark brown, rust, red, gold, olive), on darker shades of its brown.
+# Red = main model, gold = plain data. Some of these hues look alike to colorblind readers, so charts that compare groups also vary dashes, shapes or textures
+FISH <- substr(fish(5, option = "Hexagrammos_lagocephalus"), 1, 7)
+BROWN <- FISH[1]; RUST <- FISH[2]; RED <- FISH[3]; GOLD <- FISH[4]; OLIVE <- FISH[5]
+CREAM <- "#F2E3D5"; TEXT <- CREAM; GREY <- "#A8917F"; CARD <- "#241611"; GRID <- BROWN
+GROUPS <- c(RED, GOLD, OLIVE, CREAM, RUST, "#FD7700")   # the last one is between red and gold on the same palette
+SYMBOLS <- c("circle", "square", "diamond", "triangle-up", "x", "star")
 options(knitr.kable.NA = "—")
 ```
 
@@ -59,23 +65,29 @@ styled <- function(p, x = "", y = "", pct_y = FALSE, legend = TRUE, ...) {
                hoverlabel = list(font = list(family = "Inter, 'Segoe UI', Arial, sans-serif"))) %>%
     layout(...) %>% config(displayModeBar = FALSE, responsive = TRUE)
 }
+# Gives each group of bars its own texture, so color is not the only cue
+textured <- function(p) {
+  p <- plotly_build(p); shapes <- c("", "/", ".", "x")
+  for (i in seq_along(p$x$data)) p$x$data[[i]]$marker$pattern <- list(shape = shapes[i], fgcolor = CARD, bgcolor = p$x$data[[i]]$marker$color, size = 7, solidity = 0.25)
+  p
+}
 nice_kbl <- function(df, caption = NULL, digits = 3) {
   kbl(df, caption = caption, digits = digits, format = "html", format.args = list(big.mark = ",")) %>%
     kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = TRUE, font_size = 13) %>%
-    row_spec(0, background = "#0F5A33", color = "white", bold = TRUE)
+    row_spec(0, background = RUST, color = "white", bold = TRUE)
 }
 # Metric table with the best value in each column highlighted
 scorecard <- function(df, lower = character(), higher = character(), digits = 3, caption = NULL) {
   shown <- df %>% mutate(across(where(is.numeric), ~ round(.x, digits)))
   k <- kbl(shown, caption = caption, format = "html", format.args = list(big.mark = ",")) %>%
     kable_styling(bootstrap_options = c("hover", "condensed"), full_width = TRUE, font_size = 13) %>%
-    row_spec(0, background = "#0F5A33", color = "white", bold = TRUE)
+    row_spec(0, background = RUST, color = "white", bold = TRUE)
   for (col in intersect(c(lower, higher), names(df))) {
     v <- shown[[col]]
     if (all(is.na(v))) next
     best <- if (col %in% lower) which(v == min(v, na.rm = TRUE)) else which(v == max(v, na.rm = TRUE))
     k <- column_spec(k, which(names(df) == col),
-                     background = ifelse(seq_along(v) %in% best, "#17462C", CARD), bold = seq_along(v) %in% best)
+                     background = ifelse(seq_along(v) %in% best, "#5E3214", CARD), bold = seq_along(v) %in% best)
   }
   k
 }
@@ -144,13 +156,13 @@ beat_txt <- function(row) switch(row$`Significant?`,
 sig_kbl <- function(sig, caption) {
   sig %>% nice_kbl(caption = caption) %>%
     column_spec(which(names(sig) == "Significant?"), bold = TRUE,
-                color = ifelse(sig$`Significant?` == "Yes", "#4CD08A", "#F08A80"))
+                color = ifelse(sig$`Significant?` == "Yes", GOLD, "#FD7700"))
 }
 cm_plot <- function(y, hit) {
   m <- tibble(y, hit) %>% count(y, hit) %>% complete(y = 0:1, hit = c(FALSE, TRUE), fill = list(n = 0)) %>% group_by(y) %>% mutate(share = n / sum(n)) %>% ungroup()
   z <- matrix(m$share[order(m$y, m$hit)], 2, byrow = TRUE); n <- matrix(m$n[order(m$y, m$hit)], 2, byrow = TRUE)
   xs <- c("Not flagged", "Flagged"); ys <- c("Did not fail", "Failed")
-  plot_ly(x = xs, y = ys, z = z, type = "heatmap", colorscale = list(c(0, "#18211B"), c(1, "#1B7F49")), zmin = 0, zmax = 1, showscale = FALSE, hoverinfo = "skip") %>%
+  plot_ly(x = xs, y = ys, z = z, type = "heatmap", colorscale = list(c(0, "#2E1C15"), c(1, RUST)), zmin = 0, zmax = 1, showscale = FALSE, hoverinfo = "skip") %>%
     add_annotations(x = rep(xs, each = 2), y = rep(ys, 2), text = paste0("<b>", comma(as.vector(n)), "</b><br>", pct(as.vector(z), 0)), showarrow = FALSE,
                     font = list(size = 15, color = TEXT)) %>% styled(legend = FALSE)
 }
@@ -510,37 +522,37 @@ Row {data-height=300}
 ### {.no-title}
 
 ```{r page-style}
-htmltools::tags$style(htmltools::HTML("
+htmltools::tags$style(htmltools::HTML(paste0(":root { --brown: ", BROWN, "; --rust: ", RUST, "; --red: ", RED, "; --gold: ", GOLD, "; --cream: ", CREAM, "; --card: ", CARD, "; }", "
   html, body { overflow-x: hidden; }
-  body { font-family: Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; background: #050806 !important; color: #E3EAE5; }
-  #dashboard-container, .dashboard-row-wrapper { background: #050806; }
-  .navbar { background: #050806 !important; border-bottom: 3px solid #1FA45B; }
+  body { font-family: Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; background: #170D09 !important; color: var(--cream); }
+  #dashboard-container, .dashboard-row-wrapper { background: #170D09; }
+  .navbar { background: #170D09 !important; border-bottom: 3px solid var(--red); }
   .navbar .navbar-brand { font-weight: 700; }
-  .navbar .nav-link.active, .navbar .active > .nav-link { color: #FFFFFF !important; box-shadow: inset 0 -3px 0 #1FA45B; }
-  .chart-wrapper { background: #111812; border: 1px solid #243128; border-radius: 10px; margin-bottom: 12px; overflow: hidden; }
-  .chart-title { background: transparent; color: #E3EAE5; font-size: 17px; font-weight: 700; border: 0; padding: 14px 18px 4px 18px; }
+  .navbar .nav-link.active, .navbar .active > .nav-link { color: #FFFFFF !important; box-shadow: inset 0 -3px 0 var(--red); }
+  .chart-wrapper { background: var(--card); border: 1px solid var(--brown); border-radius: 10px; margin-bottom: 12px; overflow: hidden; }
+  .chart-title { background: transparent; color: var(--cream); font-size: 17px; font-weight: 700; border: 0; padding: 14px 18px 4px 18px; }
   .chart-stage { overflow-x: auto; padding: 6px 18px 12px 18px; }
-  .chart-notes { background: transparent; color: #9DAAA1; font-size: 13px; border: 0; padding: 4px 18px 12px 18px; }
+  .chart-notes { background: transparent; color: #C2AC9C; font-size: 13px; border: 0; padding: 4px 18px 12px 18px; }
   .chart-stage p, .chart-stage li { overflow-wrap: break-word; }
   .chart-stage table { width: 100% !important; }
-  table caption { color: #9DAAA1; caption-side: top; }
-  .nav-tabs-custom .nav-tabs, .nav-tabs { border-bottom: 1px solid #243128; }
-  .nav-tabs .nav-link, .nav-tabs > li > a { color: #9DAAA1 !important; font-weight: 600; border: 0 !important; background: transparent !important; }
-  .nav-tabs .nav-link.active, .nav-tabs > li.active > a { color: #E3EAE5 !important; box-shadow: inset 0 -3px 0 #1FA45B; }
-  .callout { background: #12301F; border-left: 4px solid #1FA45B; border-radius: 6px; padding: 10px 14px; margin: 4px 0 10px 0; }
+  table caption { color: #C2AC9C; caption-side: top; }
+  .nav-tabs-custom .nav-tabs, .nav-tabs { border-bottom: 1px solid var(--brown); }
+  .nav-tabs .nav-link, .nav-tabs > li > a { color: #C2AC9C !important; font-weight: 600; border: 0 !important; background: transparent !important; }
+  .nav-tabs .nav-link.active, .nav-tabs > li.active > a { color: var(--cream) !important; box-shadow: inset 0 -3px 0 var(--red); }
+  .callout { background: #3A1D12; border-left: 4px solid var(--red); border-radius: 6px; padding: 10px 14px; margin: 4px 0 10px 0; }
   .kpi-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 4px 0 12px 0; }
-  .kpi { flex: 1 1 170px; background: #16201A; border: 1px solid #243128; border-top: 3px solid #8E9A92; border-radius: 8px; padding: 12px 16px; }
-  .kpi.good { border-top-color: #1FA45B; } .kpi.accent { border-top-color: #1FA45B; }
-  .kpi-label { font-size: 13px; color: #9DAAA1; } .kpi-value { font-size: 30px; font-weight: 700; line-height: 1.25; } .kpi-note { font-size: 13px; color: #9DAAA1; }
-  .hero h2 { font-weight: 700; margin: 6px 0; } .hero p { color: #B7C3BB; max-width: 75ch; }
-  .verdict-yes { color: #4CD08A; } .verdict-no { color: #F08A80; }
+  .kpi { flex: 1 1 170px; background: #2E1C15; border: 1px solid var(--brown); border-top: 3px solid var(--gold); border-radius: 8px; padding: 12px 16px; }
+  .kpi.good { border-top-color: var(--red); } .kpi.accent { border-top-color: var(--red); }
+  .kpi-label { font-size: 13px; color: #C2AC9C; } .kpi-value { font-size: 30px; font-weight: 700; line-height: 1.25; } .kpi-note { font-size: 13px; color: #C2AC9C; }
+  .hero h2 { font-weight: 700; margin: 6px 0; } .hero p { color: #D9C6B6; max-width: 75ch; }
+  .verdict-yes { color: var(--gold); } .verdict-no { color: #FD7700; }
   .chart-stage td { vertical-align: middle !important; }
-  .bar { background: #243128; border-radius: 4px; height: 8px; min-width: 70px; } .bar span { display: block; height: 8px; border-radius: 4px; background: #1FA45B; }
+  .bar { background: var(--brown); border-radius: 4px; height: 8px; min-width: 70px; } .bar span { display: block; height: 8px; border-radius: 4px; background: var(--red); }
   .dataTables_wrapper { width: 100% !important; } table.dataTable td:first-child { white-space: nowrap; }
-  .page-item.active .page-link { background: #0F5A33 !important; border-color: #0F5A33 !important; }
+  .page-item.active .page-link { background: var(--rust) !important; border-color: var(--rust) !important; }
   .tab-pane td, .tab-pane th { padding-top: 3px !important; padding-bottom: 3px !important; }
-  a { color: #4CD08A; } .table, .dataTables_wrapper { color: #E3EAE5; } .chart-stage code { color: #4CD08A; background: #16201A; }
-  .dataTables_filter input { background: #16201A; color: #E3EAE5; border: 1px solid #3A4A40; }
+  a { color: var(--gold); } .table, .dataTables_wrapper { color: var(--cream); } .chart-stage code { color: var(--gold); background: #2E1C15; }
+  .dataTables_filter input { background: #2E1C15; color: var(--cream); border: 1px solid #6B4A3A; }
   @media (max-width: 767px) {
     body { padding-top: 90px !important; }
     .navbar .navbar-brand { white-space: normal; font-size: 16px; } .navbar-author { display: none; }
@@ -548,7 +560,7 @@ htmltools::tags$style(htmltools::HTML("
     .chart-wrapper:has(.kpi-row), .chart-wrapper:has(.kpi-row) .chart-stage { height: auto !important; flex: none !important; }
     .chart-wrapper:has(.kpi-row) .chart-shim { position: static !important; }
   }
-"))
+")))
 ```
 
 ```{r overview-tiles}
@@ -677,14 +689,14 @@ Row {data-height=460}
 ### Complaints per year {data-width=640}
 
 ```{r eda-years}
-plot_ly(years_n, x = ~year, y = ~n, type = "bar", marker = list(color = ifelse(years_n$year == max(years_n$year), "#8FD3AE", ACCENT)), hovertemplate = "%{x}: %{y:,} complaints<extra></extra>") %>%
+plot_ly(years_n, x = ~year, y = ~n, type = "bar", marker = list(color = ifelse(years_n$year == max(years_n$year), "rgba(213,174,6,0.45)", GOLD)), hovertemplate = "%{x}: %{y:,} complaints<extra></extra>") %>%
   styled("Year filed", "Complaints", legend = FALSE)
 ```
 
 ### What it shows {data-width=360}
 
 * Owners filed `r comma(n_complaints)` complaints about these cars. Later years include more model years, so totals tend to grow.
-* `r max(years_n$year)` (light bar) ends on `r format(AS_OF, "%B %d")`.
+* `r max(years_n$year)` (faded bar) ends on `r format(AS_OF, "%B %d")`.
 
 Row {data-height=560}
 ---------------------------------------------------------------------
@@ -692,7 +704,7 @@ Row {data-height=560}
 ### Reports by type of part {data-width=640}
 
 ```{r eda-parts}
-plot_ly(parts_n, x = ~n, y = ~fct_reorder(part, n), type = "bar", orientation = "h", marker = list(color = ACCENT), hovertemplate = "%{y}: %{x:,} reports<extra></extra>") %>%
+plot_ly(parts_n, x = ~n, y = ~fct_reorder(part, n), type = "bar", orientation = "h", marker = list(color = GOLD), hovertemplate = "%{y}: %{x:,} reports<extra></extra>") %>%
   styled("Reports, all years", "", legend = FALSE)
 ```
 
@@ -707,7 +719,7 @@ Row {data-height=460}
 ### Failure chance by car age {data-width=640}
 
 ```{r eda-age}
-plot_ly(age_n, x = ~age, y = ~rate, color = ~part, colors = c(ACCENT, VIOLET, AMBER, BLUE), type = "scatter", mode = "lines+markers", hovertemplate = "Age %{x}: %{y:.0%}<extra>%{fullData.name}</extra>") %>%
+plot_ly(age_n, x = ~age, y = ~rate, color = ~part, colors = GROUPS[1:4], symbol = ~part, symbols = SYMBOLS[1:4], type = "scatter", mode = "lines+markers", marker = list(size = 8), hovertemplate = "Age %{x}: %{y:.0%}<extra>%{fullData.name}</extra>") %>%
   styled("Age of the car (years)", "Cars with a report in the next 12 months", pct_y = TRUE)
 ```
 
@@ -723,7 +735,7 @@ Row {data-height=500}
 ### Clusters: cars with similar problems {data-width=640}
 
 ```{r eda-clusters}
-plot_ly(cl_points, x = ~PC1, y = ~PC2, color = ~Group, colors = c(ACCENT, VIOLET, AMBER, BLUE, RED, TEAL)[seq_along(levels(cl_points$Group))], text = ~car, type = "scatter", mode = "markers",
+plot_ly(cl_points, x = ~PC1, y = ~PC2, color = ~Group, colors = GROUPS[seq_along(levels(cl_points$Group))], symbol = ~Group, symbols = SYMBOLS[seq_along(levels(cl_points$Group))], text = ~car, type = "scatter", mode = "markers",
         marker = list(size = 7, opacity = 0.65), hovertemplate = "%{text}<extra></extra>") %>% styled("Component 1", "Component 2") %>% layout(legend = list(y = -0.28), margin = list(b = 70))
 ```
 
@@ -739,7 +751,7 @@ Row {data-height=580}
 ### Which parts fail, year by year {data-width=640}
 
 ```{r eda-heat}
-plot_ly(x = colnames(heat), y = rownames(heat), z = heat, type = "heatmap", colorscale = list(c(0, "#121A14"), c(0.5, "#1C7A48"), c(1, "#8BE8B4")), colorbar = list(tickformat = ".0%", title = ""),
+plot_ly(x = colnames(heat), y = rownames(heat), z = heat, type = "heatmap", colorscale = list(c(0, BROWN), c(1/3, RUST), c(2/3, RED), c(1, GOLD)), colorbar = list(tickformat = ".0%", title = ""),
         hovertemplate = "%{y}, %{x}: %{z:.1%} of reports<extra></extra>") %>% styled("Year filed", "", legend = FALSE)
 ```
 
@@ -754,7 +766,7 @@ Row {data-height=560}
 ### Part manufacturers with the most rejected deliveries {data-width=640}
 
 ```{r eda-suppliers}
-plot_ly(sup_top, x = ~high_failure_rate, y = ~fct_inorder(name), type = "bar", orientation = "h", marker = list(color = ACCENT), customdata = ~receipts,
+plot_ly(sup_top, x = ~high_failure_rate, y = ~fct_inorder(name), type = "bar", orientation = "h", marker = list(color = GOLD), customdata = ~receipts,
         error_x = list(type = "data", symmetric = FALSE, array = ~rate_high - high_failure_rate, arrayminus = ~high_failure_rate - rate_low, color = GREY, thickness = 1.5, width = 4),
         hovertemplate = "%{y}: %{x:.1%} of %{customdata} deliveries<extra></extra>") %>%
   styled("Deliveries with a high reject rate", "", legend = FALSE, shapes = list(list(type = "line", x0 = sup_avg, x1 = sup_avg, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = TEXT)))) %>% layout(xaxis = list(tickformat = ".0%"))
@@ -772,7 +784,7 @@ Row {data-height=640}
 ### Which car brands get the most reports {data-width=640}
 
 ```{r eda-brands}
-plot_ly(brand_d, x = ~rate, y = ~fct_inorder(brand), type = "bar", orientation = "h", marker = list(color = ACCENT), customdata = ~cars, hovertemplate = "%{y}: %{x:.0%} (%{customdata} cars)<extra></extra>") %>%
+plot_ly(brand_d, x = ~rate, y = ~fct_inorder(brand), type = "bar", orientation = "h", marker = list(color = GOLD), customdata = ~cars, hovertemplate = "%{y}: %{x:.0%} (%{customdata} cars)<extra></extra>") %>%
   styled("Share of car and part pairs reported in 2025", "", legend = FALSE) %>% layout(xaxis = list(tickformat = ".0%"))
 ```
 
@@ -788,8 +800,8 @@ Row {data-height=560}
 
 ```{r eda-body}
 body_d %>% filter(part %in% parts_n$part[1:8]) %>% mutate(part = factor(part, parts_n$part[1:8])) %>%
-  plot_ly(x = ~part, y = ~rate, color = ~body, colors = c(ACCENT, VIOLET, AMBER, BLUE), type = "bar", hovertemplate = "%{x}: %{y:.0%}<extra>%{fullData.name}</extra>") %>%
-  styled("", "Cars reported in 2025", pct_y = TRUE)
+  plot_ly(x = ~part, y = ~rate, color = ~body, colors = GROUPS[1:4], type = "bar", hovertemplate = "%{x}: %{y:.0%}<extra>%{fullData.name}</extra>") %>%
+  styled("", "Cars reported in 2025", pct_y = TRUE) %>% textured()
 ```
 
 ### What it shows {data-width=360}
@@ -874,7 +886,7 @@ Row {data-height=470}
 ### Precision-recall curve
 
 ```{r fail-pr}
-line_cols <- c("Baseline 1: Z score" = AMBER, "Baseline 2: Random forest" = VIOLET, "Logistic (BIC)" = BLUE, "Penalized logistic" = ACCENT)
+line_cols <- c("Baseline 1: Z score" = GOLD, "Baseline 2: Random forest" = OLIVE, "Logistic (BIC)" = CREAM, "Penalized logistic" = RED)
 line_dash <- c("Baseline 1: Z score" = "solid", "Baseline 2: Random forest" = "dash", "Logistic (BIC)" = "dot", "Penalized logistic" = "solid")
 thin <- function(d, n = 400) d[unique(round(seq(1, nrow(d), length.out = min(n, nrow(d))))), ]
 pr_d <- imap_dfr(sc, ~ pr_points(test$y, .x) %>% filter(recall > 0.01) %>% thin() %>% mutate(Model = .y))
@@ -913,7 +925,7 @@ tab[2:5, ] %>% mutate(Model = fct_inorder(Model)) %>%
 
 ```{r fail-roc-parts}
 by_part %>% arrange(`ROC AUC`) %>%
-  plot_ly(x = ~`ROC AUC`, y = ~fct_inorder(Part), type = "bar", orientation = "h", marker = list(color = ACCENT), text = ~f(`ROC AUC`), textposition = "outside", textfont = list(color = TEXT), cliponaxis = FALSE, hovertemplate = "%{y}: %{x:.3f}<extra></extra>") %>%
+  plot_ly(x = ~`ROC AUC`, y = ~fct_inorder(Part), type = "bar", orientation = "h", marker = list(color = RED), text = ~f(`ROC AUC`), textposition = "outside", textfont = list(color = TEXT), cliponaxis = FALSE, hovertemplate = "%{y}: %{x:.3f}<extra></extra>") %>%
   styled("ROC AUC", "", legend = FALSE, shapes = list(list(type = "line", x0 = 0.5, x1 = 0.5, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = GREY)))) %>% layout(xaxis = list(range = c(0, 1.05)))
 ```
 
@@ -979,17 +991,17 @@ When the penalized model flags a part, the odds that it fails are `r f(diag_lr[[
 ### What drives it
 
 ```{r fail-drivers}
-plot_ly(drivers, x = ~loss, y = ~fct_inorder(unname(labels[feature])), type = "bar", orientation = "h", marker = list(color = ACCENT), hovertemplate = "%{y}: %{x:.3f}<extra></extra>") %>%
+plot_ly(drivers, x = ~loss, y = ~fct_inorder(unname(labels[feature])), type = "bar", orientation = "h", marker = list(color = RED), hovertemplate = "%{y}: %{x:.3f}<extra></extra>") %>%
   styled("PR AUC lost when this feature is shuffled (15 largest)", "", legend = FALSE)
 ```
 
 ### Tuning
 
 ```{r fail-tuning}
-subplot(plot_ly(filter(pen_grid, pr_auc > max(pr_auc) - 0.03), x = ~lambda, y = ~pr_auc, color = ~Penalty, colors = c("Elastic net" = ACCENT, Lasso = AMBER, Ridge = VIOLET), type = "scatter", mode = "lines+markers", hovertemplate = "Penalty %{x:.5f}: %{y:.4f}<extra>%{fullData.name}</extra>") %>%
+subplot(plot_ly(filter(pen_grid, pr_auc > max(pr_auc) - 0.03), x = ~lambda, y = ~pr_auc, color = ~Penalty, colors = c("Elastic net" = RED, Lasso = GOLD, Ridge = CREAM), type = "scatter", mode = "lines+markers", hovertemplate = "Penalty %{x:.5f}: %{y:.4f}<extra>%{fullData.name}</extra>") %>%
           styled("Penalty size (log scale)", "PR AUC on 2024") %>% layout(xaxis = list(type = "log")),
-        plot_ly(rf_grid, x = ~mtry, y = ~pr_auc, type = "scatter", mode = "lines+markers", line = list(color = BLUE), marker = list(color = BLUE, size = 8), showlegend = FALSE, hovertemplate = "mtry %{x}: %{y:.4f}<extra></extra>") %>% styled("Forest: mtry"),
-        plot_ly(tree_grid, x = ~trees, y = ~pr_auc, type = "scatter", mode = "lines+markers", line = list(color = BLUE), marker = list(color = BLUE, size = 8), showlegend = FALSE, hovertemplate = "%{x} trees: %{y:.4f}<extra></extra>") %>% styled("Forest: number of trees"),
+        plot_ly(rf_grid, x = ~mtry, y = ~pr_auc, type = "scatter", mode = "lines+markers", line = list(color = OLIVE), marker = list(color = OLIVE, size = 8), showlegend = FALSE, hovertemplate = "mtry %{x}: %{y:.4f}<extra></extra>") %>% styled("Forest: mtry"),
+        plot_ly(tree_grid, x = ~trees, y = ~pr_auc, type = "scatter", mode = "lines+markers", line = list(color = OLIVE), marker = list(color = OLIVE, size = 8), showlegend = FALSE, hovertemplate = "%{x} trees: %{y:.4f}<extra></extra>") %>% styled("Forest: number of trees"),
         titleX = TRUE, titleY = TRUE, margin = 0.05) %>% layout(showlegend = TRUE)
 ```
 
@@ -1008,7 +1020,7 @@ history %>% mutate(`Failed in 2025` = pct(`Failed in 2025`)) %>% nice_kbl(captio
 ### Are the percentages honest?
 
 ```{r fail-calibration}
-plot_ly(calib, x = ~said, y = ~happened, type = "scatter", mode = "lines+markers", line = list(color = ACCENT), marker = list(color = ACCENT, size = 10), text = ~comma(n), hovertemplate = "Predicted %{x:.0%}, happened %{y:.0%} (%{text} rows)<extra></extra>") %>%
+plot_ly(calib, x = ~said, y = ~happened, type = "scatter", mode = "lines+markers", line = list(color = RED), marker = list(color = RED, size = 10), text = ~comma(n), hovertemplate = "Predicted %{x:.0%}, happened %{y:.0%} (%{text} rows)<extra></extra>") %>%
   styled("Predicted chance", "Actually failed in 2025", pct_y = TRUE, legend = FALSE, shapes = list(list(type = "line", x0 = 0, x1 = 1, y0 = 0, y1 = 1, line = list(dash = "dash", color = GREY))))
 ```
 
@@ -1043,9 +1055,9 @@ Row {data-height=960}
 
 ```{r parts-compare}
 bp <- by_part %>% mutate(Part = fct_reorder(Part, Actual))
-plot_ly(bp, y = ~Part) %>% add_segments(x = ~Predicted, xend = ~Actual, yend = ~Part, line = list(color = "#3A4A40", width = 4), showlegend = FALSE, hoverinfo = "skip") %>%
+plot_ly(bp, y = ~Part) %>% add_segments(x = ~Predicted, xend = ~Actual, yend = ~Part, line = list(color = "#6B4A3A", width = 4), showlegend = FALSE, hoverinfo = "skip") %>%
   add_markers(x = ~Predicted, name = "Predicted", marker = list(color = TEXT, size = 11), hovertemplate = "%{y}: %{x:.0%} predicted<extra></extra>") %>%
-  add_markers(x = ~Actual, name = "Actual", marker = list(color = ACCENT, size = 11), hovertemplate = "%{y}: %{x:.0%} actual<extra></extra>") %>%
+  add_markers(x = ~Actual, name = "Actual", marker = list(color = RED, size = 11), hovertemplate = "%{y}: %{x:.0%} actual<extra></extra>") %>%
   styled("Cars with a report on this part", "") %>% layout(xaxis = list(tickformat = ".0%"))
 ```
 
@@ -1076,7 +1088,7 @@ Row {data-height=720}
 future %>% group_by(car) %>% slice_max(p, n = 3, with_ties = FALSE) %>% ungroup() %>% arrange(desc(car_12m), car, desc(p)) %>%
   transmute(Car = nice_car(car), Part = as.character(part), `Chance of a report, next 12 months` = round(p, 3), `Reports, last 12 months` = part_12m, `Reports, ever` = part_all, Recalls = recalls) %>%
   paged_dt(9) %>% formatPercentage("Chance of a report, next 12 months", 1) %>%
-  formatStyle("Chance of a report, next 12 months", background = styleColorBar(c(0, 1), "#1B7F49"), backgroundSize = "95% 60%", backgroundRepeat = "no-repeat", backgroundPosition = "center")
+  formatStyle("Chance of a report, next 12 months", background = styleColorBar(c(0, 1), RUST), backgroundSize = "95% 60%", backgroundRepeat = "no-repeat", backgroundPosition = "center")
 ```
 
 Conclusions
@@ -1150,6 +1162,7 @@ Row
 
 * RDocumentation. *isolation.forest* (isotree 0.6.1-4). <https://www.rdocumentation.org/packages/isotree/versions/0.6.1-4/topics/isolation.forest>
 * Stack Overflow. *Isolation Forest algorithm in Python*. <https://stackoverflow.com/questions/30080491/isolation-forest-algorithm-in-python>
+* Schiettekatte, N., Brandl, S., & Casey, J. (2022). *fishualize: Color palettes based on fish species*. R package version 0.2.3. <https://doi.org/10.32614/CRAN.package.fishualize>
 * Plotly. *Example apps*, used as the visual model for this dashboard. <https://plotly.com/examples/>
 
 **Software:** [duckdb](https://CRAN.R-project.org/package=duckdb), [glmnet](https://CRAN.R-project.org/package=glmnet), [ranger](https://CRAN.R-project.org/package=ranger), [isotree](https://CRAN.R-project.org/package=isotree), [pROC](https://CRAN.R-project.org/package=pROC), [cluster](https://CRAN.R-project.org/package=cluster), [plotly](https://CRAN.R-project.org/package=plotly), [flexdashboard](https://CRAN.R-project.org/package=flexdashboard), [tidyverse](https://CRAN.R-project.org/package=tidyverse), [kableExtra](https://CRAN.R-project.org/package=kableExtra), [DT](https://CRAN.R-project.org/package=DT).
