@@ -67,27 +67,32 @@ To view it, download the RMD file and HTML dashboard from /dashboard.
 
 > Does a car fail because other parts have already failed, or because one part fails? Do serious failures, such as an engine, count for more than minor ones, such as a windshield wiper? And how does that change the chance of a report?
 
-**Short answer: not with this data.** The dashboard's "Can We Say Why?" page tests this with propensity scores, which weight cars so that the groups being compared are more alike. The outcome is an engine report in the next 12 months.
+**Short answer: there is a sign of a link, but not proof of a cause.** The dashboard's "Can We Say Why?" page compares a treated group with an untreated control group, using propensity score matching.
 
-| Problems last year | Extra chance of an engine report | 95% range |
-|---|---|---|
-| Electrical only | +13 points | 10 to 18 |
-| Fuel system only | +8 points | 4 to 14 |
-| Electrical and fuel system | +22 points | 17 to 28 |
-| *Check:* windows or wipers only | +11 points | 7 to 16 |
-| *Check:* seats only | +19 points | 15 to 24 |
+- **Treated:** cars with an electrical report in 2024. **Control:** similar cars with none.
+- **H₀:** an electrical problem makes no difference to the chance of an engine report in 2025. **H₁:** it does.
+- **Result:** H₀ is rejected (McNemar's test, p = 0.002). An engine report followed for 54% of treated cars and 42% of control cars.
 
-Seat problems should not break an engine, yet they look at least as harmful as electrical ones. So the method is being fooled, most likely because popular cars get more reports about everything.
+| Problem | Extra chance of an engine report, 2024 | 95% range | 2019 to 2024 | 95% range |
+|---|---|---|---|---|
+| Electrical system | +12 points | 4 to 20 | +11 points | 7 to 15 |
+| Fuel system | +16 points | 9 to 23 | +10 points | 6 to 13 |
+| *Check:* seats | +5 points | -5 to 14 | +6 points | 1 to 11 |
+| *Check:* windows and wipers | +6 points | -2 to 13 | +4 points | -2 to 9 |
+
+Seats and wipers should not break an engine, so the check rows should be zero. They average about 5 points, probably because popular cars get more reports about everything. Taking that off leaves about 6 points for electrical problems (95% range 1 to 11).
+
+**Why it is not proof.** Nobody assigns car problems at random. SUTVA also needs every treated car to get the same treatment, and an electrical problem can be many things. We have no sales numbers either. An earlier version of this page found +19 points for seats, because it compared cars less carefully.
 
 **Serious vs. minor parts.** Complaints about the engine alone involve a crash or fire 9 times as often as complaints about windows or wipers alone (5.0% vs. 0.6%). Counting serious parts for more did not improve the predictions (PR AUC 0.778, against 0.780 when all parts count equally). Complaints only say "engine" or "tires", so details such as melted O-rings or a faulty tire pressure sensor can't be compared.
 
-**What it could have told us, had the check passed:**
-
-- One failed part is enough to raise the chance of an engine report.
-- Several failed parts add up, but don't make each other worse.
-- A garage could check the engine early after an electrical repair, and put serious parts first.
-
 Sales numbers and repair records would make a fair test possible.
+
+## Do some types of part get more reports?
+
+**Yes.** A one-way ANOVA rejects the idea that all 17 types of part have the same average (F = 6.2, p < 0.001). Electrical system and engine get the most reports, and tires the fewest.
+
+Raw counts broke the ANOVA assumptions, so the test uses log counts and one randomly chosen part per car model. That version passes the Shapiro-Wilk test (p = 0.163) and Levene's test (p = 0.079). The random choice was repeated 1,000 times: the answer never changed, but both assumption tests passed in only 58% of the draws. Welch's ANOVA and Friedman's test agree with the result. The "Exploratory Analysis" menu has the box plot, the QQ plots and a page of summary statistics.
 
 ## Dashboard screenshots
 
@@ -187,7 +192,10 @@ What worked for a small data project:
 * Liang, K.-Y., & Zeger, S. L. (1986). Longitudinal data analysis using generalized linear models. *Biometrika, 73*(1), 13–22. <https://doi.org/10.1093/biomet/73.1.13>
 * Friedman, J., Hastie, T., & Tibshirani, R. (2010). Regularization paths for generalized linear models via coordinate descent. *Journal of Statistical Software, 33*(1). <https://doi.org/10.18637/jss.v033.i01>
 * Rosenbaum, P. R., & Rubin, D. B. (1983). The central role of the propensity score in observational studies for causal effects. *Biometrika, 70*(1), 41–55. <https://doi.org/10.1093/biomet/70.1.41>
-* Lopez, M. J., & Gutman, R. (2017). Estimation of causal effects with multiple treatments: A review and new ideas. *Statistical Science, 32*(3), 432–454. <https://doi.org/10.1214/17-STS612>
+* Austin, P. C. (2011). An introduction to propensity score methods for reducing the effects of confounding in observational studies. *Multivariate Behavioral Research, 46*(3), 399–424. <https://doi.org/10.1080/00273171.2011.568786>
+* VanderWeele, T. J., & Hernán, M. A. (2013). Causal inference under multiple versions of treatment. *Journal of Causal Inference, 1*(1), 1–20. <https://doi.org/10.1515/jci-2012-0002>
+* Delacre, M., Leys, C., Mora, Y. L., & Lakens, D. (2019). Taking parametric assumptions seriously: Arguments for the use of Welch's F-test instead of the classical F-test in one-way ANOVA. *International Review of Social Psychology, 32*(1), 13. <https://doi.org/10.5334/irsp.198>
+* NIST/SEMATECH. *e-Handbook of Statistical Methods*: [ANOVA](https://www.itl.nist.gov/div898/handbook/prc/section4/prc433.htm), [Levene's test](https://www.itl.nist.gov/div898/handbook/eda/section3/eda35a.htm), [Shapiro-Wilk test](https://www.itl.nist.gov/div898/handbook/prc/section2/prc213.htm).
 * Shi, X., Miao, W., & Tchetgen Tchetgen, E. (2020). A selective review of negative control methods in epidemiology. *Current Epidemiology Reports, 7*(4), 190–202. <https://doi.org/10.1007/s40471-020-00243-4>
 * Schwarz, G. (1978). Estimating the dimension of a model. *Annals of Statistics*, 6(2), 461–464. <https://doi.org/10.1214/aos/1176344136>
 * Wilks, S. S. (1938). The large-sample distribution of the likelihood ratio for testing composite hypotheses. *Annals of Mathematical Statistics*, 9(1), 60–62. <https://doi.org/10.1214/aoms/1177732360>

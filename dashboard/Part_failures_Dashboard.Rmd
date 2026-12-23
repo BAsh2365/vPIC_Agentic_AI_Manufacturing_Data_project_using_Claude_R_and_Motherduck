@@ -448,59 +448,116 @@ future$p <- score_pen(future)
 watch <- future %>% group_by(part) %>% arrange(desc(round(p, 2)), desc(part_12m)) %>% slice_head(n = 1) %>% ungroup() %>% arrange(desc(round(p, 2)), desc(part_12m))
 ```
 
+```{r summary-stats, include=FALSE}
+# Summary statistics. Per car, per complaint, and reports per car for every type of part (cars without a report count as 0)
+mode_f <- function(x) { x <- x[!is.na(x)]; u <- unique(x); u[which.max(tabulate(match(x, u)))] }
+stats_row <- function(x) { x <- x[!is.na(x)]; q <- quantile(x, c(0.25, 0.75), names = FALSE)
+  tibble(N = length(x), Mean = mean(x), Median = median(x), Mode = mode_f(x), SD = sd(x), Q1 = q[1], Q3 = q[2], IQR = q[2] - q[1], Min = min(x), Max = max(x)) }
+per_vehicle <- dbGetQuery(con, "SELECT s.make, s.model, s.model_year, s.engine_litres, s.cylinders, c.n AS complaints, coalesce(p.n, 0) AS part_types, coalesce(r.n, 0) AS recalls FROM car_specs s
+  JOIN (SELECT make, model, model_year, count(*) AS n FROM complaints GROUP BY ALL) c USING (make, model, model_year)
+  LEFT JOIN (SELECT make, model, model_year, count(DISTINCT part) AS n FROM failures GROUP BY ALL) p USING (make, model, model_year)
+  LEFT JOIN (SELECT make, model, model_year, count(DISTINCT campaign) AS n FROM recalls GROUP BY ALL) r USING (make, model, model_year)")
+filed_age <- dbGetQuery(con, "SELECT year(filed) - model_year AS age FROM complaints")$age
+named_n <- dbGetQuery(con, "SELECT count(*) AS n FROM failures GROUP BY odi_number")$n
+stats_all <- bind_rows(list(`Complaints per car` = per_vehicle$complaints, `Types of part reported per car` = per_vehicle$part_types, `Recalls per car` = per_vehicle$recalls,
+  `Engine size (liters)` = per_vehicle$engine_litres, `Cylinders` = per_vehicle$cylinders, `Car age when reported (years)` = filed_age, `Types of part named per complaint` = named_n) %>% map(stats_row), .id = "Variable")
+part_counts <- dbGetQuery(con, "SELECT c.make, c.model, c.model_year, t.part, count(f.odi_number) AS n FROM (SELECT DISTINCT make, model, model_year FROM complaints) c CROSS JOIN (SELECT DISTINCT part FROM part_map) t
+  LEFT JOIN failures f ON f.make = c.make AND f.model = c.model AND f.model_year = c.model_year AND f.part = t.part GROUP BY ALL ORDER BY ALL")
+stats_part <- part_counts %>% group_by(`Type of part` = part) %>% reframe(stats_row(n)) %>% arrange(desc(Mean))
+stat_of <- function(v, s) stats_all[[s]][stats_all$Variable == v]
+stats_kbl <- function(d) d %>% mutate(N = comma(N), across(where(is.numeric), ~ ifelse(.x == round(.x), comma(.x, 1), comma(.x, 0.1)))) %>% nice_kbl() %>% column_spec(1, bold = TRUE)
+```
+
+```{r anova, include=FALSE}
+# Do some types of part get more reports than others? Outcome = reports about one type of part on one car model (all years together).
+# Only models with at least 100 reports, because smaller ones are mostly zeros
+av <- part_counts %>% mutate(car_model = paste(make, model)) %>% group_by(car_model, part) %>% summarise(n = sum(n), .groups = "drop_last") %>% filter(sum(n) >= 100) %>% ungroup() %>%
+  mutate(part = factor(part), log_n = log1p(n))
+av_y <- av %>% select(car_model, part, log_n) %>% pivot_wider(names_from = part, values_from = log_n) %>% column_to_rownames("car_model") %>% as.matrix()
+av_y <- av_y[, levels(av$part)]; av_m <- nrow(av_y); av_k <- ncol(av_y)
+# Levene's test around the median (Brown-Forsythe version): an ANOVA on the distance from each group's median
+levene <- function(y, g) anova(lm(abs(y - ave(y, g, FUN = median)) ~ g))
+aov_check <- function(y, g, e = resid(lm(y ~ g))) { s <- shapiro.test(e); l <- levene(e, g); tibble(W = s$statistic[[1]], shapiro_p = s$p.value, levene_F = l[1, 4], levene_p = l[1, 5]) }
+# Every model appears under all types of part, so those rows are not independent. For the ANOVA, each model is given ONE type of part at random.
+av_pick <- function() factor(sample(rep_len(colnames(av_y), av_m)), colnames(av_y))
+av_fit <- function(g) { y <- av_y[cbind(seq_len(av_m), as.integer(g))]; m <- lm(y ~ g); list(m = m, y = y, g = g, table = anova(m), check = aov_check(y, g), welch = oneway.test(y ~ g)$p.value) }
+set.seed(SEED); av_1 <- av_fit(av_pick())
+av_many <- map_dfr(1:1000, ~ { x <- av_fit(av_pick()); tibble(p = x$table[1, 5], shapiro_p = x$check$shapiro_p, levene_p = x$check$levene_p) })
+av_r2 <- summary(av_1$m)$r.squared
+av_raw <- resid(lm(n ~ part, av)); av_log <- av$log_n - ave(av$log_n, av$car_model); av_log <- resid(lm(av_log ~ av$part))
+av_checks <- bind_rows(`Raw counts, all rows` = aov_check(av$n, av$part), `Log counts, all rows, car model as a block` = aov_check(NULL, av$part, av_log), `Log counts, one part per model` = av_1$check, .id = "Version")
+# Backup on all rows, without assuming normality: Friedman's test, then each pair of parts (signed-rank test, Holm correction)
+av_fried <- friedman.test(av_y); av_pair <- combn(av_k, 2)
+av_pair_p <- p.adjust(apply(av_pair, 2, function(k) wilcox.test(av_y[, k[1]], av_y[, k[2]], paired = TRUE, exact = FALSE)$p.value), "holm")
+av_med <- av %>% group_by(part) %>% summarise(median = median(n), iqr = IQR(n), top = max(n)) %>% arrange(desc(median))
+av_same <- colnames(av_y)[av_pair[, av_pair_p >= 0.05 & colSums(av_pair == match(as.character(av_med$part[1]), colnames(av_y))) > 0]] %>% setdiff(as.character(av_med$part[1]))
+qq_plot <- function(e, color) { e <- as.numeric(scale(e)); p <- if (length(e) > 400) c(ppoints(300), 1 - 1 / length(e)) else ppoints(length(e)); q <- quantile(e, p, names = FALSE); r <- range(qnorm(p))
+  plot_ly(x = qnorm(p), y = q, type = "scatter", mode = "markers", marker = list(size = 6, color = color, opacity = 0.8), hovertemplate = "Expected %{x:.2f}, actual %{y:.2f}<extra></extra>") %>%
+    styled("Expected if normal", "Residual (in SDs)", legend = FALSE, shapes = list(list(type = "line", x0 = r[1], x1 = r[2], y0 = r[1], y1 = r[2], line = list(dash = "dash", color = TEXT)))) }
+```
+
 ```{r why-test, include=FALSE}
-# Do earlier failures of other parts raise the chance of an engine report? One cause vs. several, with propensity score weights.
-# Row = one car on January 1. Groups = which problems owners reported the year before. Outcome = an engine report in the year after.
-# The same test is run on parts that should not break an engine (a negative control). If those "matter" too, the method is being fooled.
-WHY <- list(real = c("Electrical system", "Fuel system"), check = c("Windows and wipers", "Seats"))
-why_n <- function(part, since) paste0("count(DISTINCT odi_number) FILTER (", part, " AND filed < d", if (since) " AND filed >= d - INTERVAL 1 YEAR", ")")
-why_d <- dbGetQuery(con, paste0("WITH cars AS (SELECT DISTINCT make, model, model_year FROM complaints),
-  dates AS (SELECT make_date(y::INT, 1, 1) AS d, y::INT AS y FROM range(2017, 2026) AS t(y))
-  SELECT make, model, model_year, y, ", paste(sprintf("%s AS p%d", sapply(sprintf("part = '%s'", unlist(WHY)), why_n, since = TRUE), 1:4), collapse = ", "), ",
-    ", why_n("part = 'Engine'", TRUE), " AS engine_12m, ", why_n("part = 'Engine'", FALSE), " AS engine_all,
-    ", why_n(OTHER <- paste0("part NOT IN ('Engine', '", paste(unlist(WHY), collapse = "', '"), "')"), TRUE), " AS other_12m, ", why_n(OTHER, FALSE), " AS other_all,
-    count(*) FILTER (part = 'Engine' AND filed >= d AND filed < d + INTERVAL 1 YEAR) > 0 AS engine_next
-  FROM cars CROSS JOIN dates LEFT JOIN failures USING (make, model, model_year) WHERE y >= model_year + 1 GROUP BY ALL ORDER BY ALL")) %>%
-  mutate(across(c(engine_12m, engine_all, other_12m, other_all), log1p), age = y - model_year, year = factor(y), y = as.integer(engine_next),
-         g_real = factor(paste0(+(p1 > 0), +(p2 > 0)), c("00", "10", "01", "11")), g_check = factor(paste0(+(p3 > 0), +(p4 > 0)), c("00", "10", "01", "11")))
-why_X <- model.matrix(~ scale(engine_12m) + scale(engine_all) + scale(other_12m) + scale(other_all) + scale(age) + scale(age^2) + year + make, why_d)
-# Multinomial logistic regression with Newton's method (same estimates as nnet::multinom, but faster), then the weighted comparison.
-# k = how often each row was drawn, B = coefficients to start from. The tiny ridge keeps rare brands from breaking the fit
-why_fit <- function(X, y, g, k = rep(1, nrow(X)), B = matrix(0, ncol(X), 3), ridge = 1e-3) {
-  keep <- k > 0; X <- X[keep, ]; y <- y[keep]; g <- g[keep]; k <- k[keep]; p <- ncol(X); Y <- outer(as.integer(g), 2:4, "==") + 0
-  for (step in 1:60) {
-    P <- cbind(1, exp(pmin(X %*% B, 30))); P <- P / rowSums(P); Q <- P[, -1]; H <- matrix(0, 3 * p, 3 * p)
-    for (a in 1:3) for (b in a:3) { h <- crossprod(X, X * (k * Q[, a] * ((a == b) - Q[, b]))); i <- (a - 1) * p + 1:p; j <- (b - 1) * p + 1:p; H[i, j] <- h; H[j, i] <- h }
-    move <- solve(H + diag(ridge, 3 * p), c(crossprod(X, k * (Y - Q)) - ridge * B)); B <- B + matrix(move, p)
-    if (max(abs(move)) < 1e-3) break
-  }
-  w <- k / pmax(P[cbind(seq_along(g), as.integer(g))], 0.02)       # weight = 1 / chance of being in the group it is in
-  adj <- sapply(levels(g), function(l) weighted.mean(y[g == l], w[g == l]))
-  list(adj = adj, B = B, w = w, effect = c(adj[["10"]] - adj[["00"]], adj[["01"]] - adj[["00"]], adj[["11"]] - adj[["00"]], adj[["11"]] - adj[["10"]] - adj[["01"]] + adj[["00"]]))
+# Does a problem with one part raise the chance of an engine report the year after? A treated group against an untreated control group.
+# Row = one car (make, model, model year). Treated = at least one report about the part in year Y. Control = none in year Y.
+# Outcome = an engine report in year Y + 1. Everything used for matching was filed BEFORE year Y, so the treatment can't affect it.
+# The same test is run on parts that should not break an engine (a negative control)
+WHY <- c("Electrical system", "Fuel system", "Seats", "Windows and wipers"); WHY_YEAR <- 2024
+why_x <- c(`Engine reports, ever` = "engine_all", `Engine reports, last year` = "engine_12m", `Same part, ever` = "part_all", `Same part, last year` = "part_12m", `Other parts, ever` = "other_all",
+           `Other parts, last year` = "other_12m", `Recalls` = "recalls", `Other model years, ever` = "sister_all", `Other model years, last year` = "sister_12m", `Age of the car` = "age")
+why_cars <- function(Y, part) {
+  count_if <- function(p, when) paste0("count(*) FILTER (part ", p, " AND year(filed) ", when, ")")
+  own <- paste0("= '", part, "'"); rest <- paste0("NOT IN ('Engine', '", part, "')"); before <- paste("<", Y); last <- paste("=", Y - 1)
+  dbGetQuery(con, paste0("SELECT make, model, model_year, ", count_if(own, paste("=", Y)), " AS reports, (", count_if("= 'Engine'", paste("=", Y + 1)), " > 0)::INT AS y, ",
+    count_if("= 'Engine'", before), " AS engine_all, ", count_if("= 'Engine'", last), " AS engine_12m, ", count_if(own, before), " AS part_all, ", count_if(own, last), " AS part_12m, ",
+    count_if(rest, before), " AS other_all, ", count_if(rest, last), " AS other_12m, any_value(coalesce(r.n, 0)) AS recalls
+    FROM (SELECT DISTINCT make, model, model_year FROM complaints WHERE model_year < ", Y, ") LEFT JOIN failures USING (make, model, model_year)
+    LEFT JOIN (SELECT make, model, model_year, count(DISTINCT campaign) AS n FROM recalls WHERE year(received) < ", Y, " GROUP BY ALL) r USING (make, model, model_year) GROUP BY ALL ORDER BY ALL")) %>%
+    group_by(make, model) %>% mutate(sister_all = sum(engine_all + part_all + other_all) - (engine_all + part_all + other_all), sister_12m = sum(engine_12m + part_12m + other_12m) - (engine_12m + part_12m + other_12m)) %>% ungroup() %>%
+    mutate(across(c(engine_all, engine_12m, part_all, part_12m, other_all, other_12m, recalls, sister_all, sister_12m), log1p), age = Y - model_year, age2 = (age - 6)^2,
+           car_model = paste(make, model), make = fct_lump_min(make, 30), t = as.integer(reports > 0))
 }
-why_all <- lapply(c(real = "g_real", check = "g_check"), function(g) why_fit(why_X, why_d$y, why_d[[g]]))
-# 95% ranges: draw whole car models again, because rows about the same model are related
-why_cl <- as.integer(factor(paste(why_d$make, why_d$model)))
-set.seed(SEED); why_draws <- rmultinom(200, max(why_cl), rep(1, max(why_cl)))
-workers <- parallel::makeCluster(N_CORES)
-why_boot <- parallel::parApply(workers, why_draws, 2, function(k, design, y, real, check, model, fit, start) c(fit(design, y, real, k[model], start$real)$effect, fit(design, y, check, k[model], start$check)$effect),
-                               design = why_X, y = why_d$y, real = why_d$g_real, check = why_d$g_check, model = why_cl, fit = why_fit, start = lapply(why_all, `[[`, "B"))
-parallel::stopCluster(workers)
-why_ci <- apply(why_boot, 1, quantile, c(0.025, 0.975))
-why_e <- tibble(test = rep(c("Could plausibly matter", "Should not matter (check)"), each = 4),
-                cause = c("Electrical only", "Fuel system only", "Electrical + fuel system", "extra_real", "Windows or wipers only", "Seats only", "Windows or wipers + seats", "extra_check"),
-                effect = c(why_all$real$effect, why_all$check$effect), low = why_ci[1, ], high = why_ci[2, ])
-why_extra <- filter(why_e, cause == "extra_real"); why_e <- filter(why_e, !str_detect(cause, "^extra"))
-why_tab <- map_dfr(c("real", "check"), function(s) { g <- why_d[[paste0("g_", s)]]
-  tibble(test = s, Group = c("Neither", if (s == "real") c("Electrical only", "Fuel system only", "Both") else c("Windows or wipers only", "Seats only", "Both")),
-         Rows = as.integer(table(g)), Before = as.numeric(tapply(why_d$y, g, mean)), After = as.numeric(why_all[[s]]$adj)) })
-# How different the groups still are after weighting: largest gap in any history feature, in standard deviations (0.1 or less is usually called balanced)
-why_gap <- function(s, w) max(sapply(c("engine_12m", "engine_all", "other_12m", "other_all", "age"), function(v) { x <- why_d[[v]]; g <- why_d[[paste0("g_", s)]]
-  max(abs(sapply(levels(g), function(l) weighted.mean(x[g == l], w[g == l])) - mean(x))) / sd(x) }))
-why_left <- c(before = why_gap("real", rep(1, nrow(why_d))), after = why_gap("real", why_all$real$w))
-parts_named <- dbGetQuery(con, "SELECT avg((n > 1)::INT) AS several FROM (SELECT odi_number, count(*) AS n FROM failures GROUP BY 1)")$several
-why_row <- function(name) filter(why_e, cause == name)
+# Propensity score = chance of being treated, from a logistic regression. Each car in the smaller group is paired with the closest unused car
+# from the other group, if their scores (on the logit scale) are within 0.2 standard deviations (Austin, 2011)
+why_match <- function(d, x = why_x) {
+  score <- predict(suppressWarnings(glm(reformulate(c(x, "age2", "make"), "t"), binomial, d))); limit <- 0.2 * sd(score)
+  groups <- list(which(d$t == 1), which(d$t == 0)); groups <- groups[order(lengths(groups))]
+  free <- groups[[2]]; a <- b <- integer(); set.seed(SEED)
+  for (i in groups[[1]][sample(length(groups[[1]]))]) { if (!length(free)) break; j <- which.min(abs(score[free] - score[i])); if (abs(score[free[j]] - score[i]) <= limit) { a <- c(a, i); b <- c(b, free[j]); free <- free[-j] } }
+  i1 <- ifelse(d$t[a] == 1, a, b); i0 <- ifelse(d$t[a] == 1, b, a)   # rows of the treated and control car in each pair
+  gap <- function(i, j) map_dbl(x, function(v) (mean(d[[v]][i]) - mean(d[[v]][j])) / sqrt((var(d[[v]][d$t == 1]) + var(d[[v]][d$t == 0])) / 2))
+  list(pairs = tibble(car_model = d$car_model[i1], treated = d$y[i1], control = d$y[i0], reports = d$reports[i1], diff = treated - control),
+       balance = tibble(Feature = names(x), Before = gap(which(d$t == 1), which(d$t == 0)), After = gap(i1, i0)), cars = nrow(d), n_treated = sum(d$t))
+}
+# Average difference within pairs, with 95% ranges from redrawing whole car models. The p-value is McNemar's exact test: if the problem made no difference,
+# the two cars in a pair would be equally likely to be the one with an engine report
+why_draw <- function(pairs, B = 2000) { s <- pairs %>% group_by(car_model) %>% summarise(d = sum(diff), n = n()); set.seed(SEED); k <- rmultinom(B, nrow(s), rep(1, nrow(s))); colSums(k * s$d) / colSums(k * s$n) }
+why_sum <- function(pairs) { ci <- quantile(why_draw(pairs), c(0.025, 0.975), names = FALSE); up <- sum(pairs$diff == 1); down <- sum(pairs$diff == -1)
+  tibble(Pairs = nrow(pairs), Treated = mean(pairs$treated), Control = mean(pairs$control), effect = mean(pairs$diff), low = ci[1], high = ci[2], up = up, down = down, p = binom.test(up, up + down)$p.value) }
+why_m <- expand_grid(year = 2019:WHY_YEAR, part = WHY) %>% mutate(d = map2(year, part, why_cars), m = map(d, why_match))
+why_main <- why_m %>% filter(year == WHY_YEAR); why_1 <- why_main$m[[1]]
+why_pool <- why_m %>% transmute(year, part, pairs = map(m, "pairs")) %>% unnest(pairs)
+why_e <- bind_rows(why_main %>% transmute(part, design = paste(WHY_YEAR, "only"), s = map(m, ~ why_sum(.x$pairs))) %>% unnest(s),
+                   map_dfr(WHY, ~ why_sum(filter(why_pool, part == .x)) %>% mutate(part = .x, design = paste0("2019 to ", WHY_YEAR))))
+why_row <- function(name) filter(why_e, part == name, str_detect(design, "only"))
+# Electrical problems minus the two check parts, 2019 to 2024: what is left after taking off the part that popularity can explain
+why_net <- { s <- why_pool %>% mutate(g = case_when(part == "Electrical system" ~ "e", part %in% c("Seats", "Windows and wipers") ~ "c")) %>% filter(!is.na(g)) %>% group_by(car_model, g) %>% summarise(d = sum(diff), n = n(), .groups = "drop") %>%
+    pivot_wider(names_from = g, values_from = c(d, n), values_fill = 0); set.seed(SEED); k <- rmultinom(2000, nrow(s), rep(1, nrow(s)))
+  x <- colSums(k * s$d_e) / colSums(k * s$n_e) - colSums(k * s$d_c) / colSums(k * s$n_c)
+  list(check = sum(s$d_c) / sum(s$n_c), effect = sum(s$d_e) / sum(s$n_e) - sum(s$d_c) / sum(s$n_c), low = quantile(x, 0.025)[[1]], high = quantile(x, 0.975)[[1]]) }
+# One problem or several? Electrical only, fuel system only, or both, each against cars with neither
+why_both <- why_main$d[[1]] %>% mutate(fuel_all = why_main$d[[2]]$part_all, fuel_12m = why_main$d[[2]]$part_12m, fuel = why_main$d[[2]]$t)
+why_combo <- map_dfr(list(`Electrical only` = c(1, 0), `Fuel system only` = c(0, 1), `Both` = c(1, 1)), ~ { d <- filter(why_both, t + fuel == 0 | (t == .x[1] & fuel == .x[2])); d$t <- pmax(d$t, d$fuel)
+  m <- why_match(d, c(why_x, `Fuel system, ever` = "fuel_all", `Fuel system, last year` = "fuel_12m")); why_sum(m$pairs) %>% mutate(gap = max(abs(m$balance$After))) }, .id = "Problem")
+# Checks on SUTVA. 1) Do problems on OTHER model years of the same model matter for untreated cars? 2) Does the number of reports matter?
+why_spill <- { d <- why_main$d[[1]] %>% group_by(car_model) %>% mutate(sister = as.integer(sum(t) - t > 0), years = n()) %>% ungroup() %>% filter(t == 0, years > 1)
+  m <- glm(reformulate(c("sister", why_x, "age2", "make"), "y"), binomial, d)
+  c(effect = mean(predict(m, mutate(d, sister = 1), type = "response") - predict(m, mutate(d, sister = 0), type = "response")), p = coef(summary(m))["sister", 4]) }
+why_dose <- why_pool %>% filter(part == "Electrical system") %>% group_by(dose = cut(reports, c(0, 1, 3, Inf), c("1", "2 to 3", "4 or more"))) %>% summarise(effect = mean(diff), n = n())
+# Fake treatment given out at random: how often does the whole method raise a false alarm? Should be about 5% or less
+why_fake <- { d <- why_main$d[[1]]; mean(map_dbl(1:100, function(i) { set.seed(SEED + i); d$t <- sample(d$t); x <- why_match(d)$pairs$diff; binom.test(sum(x == 1), max(1, sum(x != 0)))$p.value }) < 0.05) }
+parts_named <- mean(named_n > 1)
 pts <- function(x) paste0(ifelse(round(100 * x) > 0, "+", ""), round(100 * x))
+rng <- function(d) paste0(pts(d$low), " to ", pts(d$high))
 ```
 
 ```{r why-serious, include=FALSE}
@@ -746,7 +803,7 @@ Row
 * **We still tested the gold reject rate as a feature.** It `r if (rate_stat > n_log) "passes" else "fails"` the BIC test, but so do `r pct(placebo_pass, 0)` of randomly shuffled versions, and `r pct(rate_p, 0)` do at least as well. Synthetic rejects cannot know which real cars fail, so it is left out.
 * Part manufacturers are explored in a plot, not predicted: complaints do not name them.
 
-Exploratory Analysis
+Charts {data-navmenu="Exploratory Analysis"}
 =====================================================================
 
 Row {data-height=460}
@@ -875,6 +932,145 @@ body_d %>% filter(part %in% parts_n$part[1:8]) %>% mutate(part = factor(part, pa
 * Body type comes from vPIC, for the eight most reported parts.
 * Overall, the highest rate belongs to: `r with(slice_max(filter(body_cars, body != "Other or not listed"), rate, n = 1), paste0(body, " (", pct(rate, 0), ")"))`. Popularity plays a part here too.
 
+Summary Statistics {data-navmenu="Exploratory Analysis"}
+=====================================================================
+
+Row {data-height=370}
+---------------------------------------------------------------------
+
+### The data in numbers {data-width=700}
+
+```{r stats-all}
+stats_kbl(stats_all)
+```
+
+### How to read it {data-width=300}
+
+* **The average misleads here.** A car has `r f(stat_of("Complaints per car", "Mean"), 0)` complaints on average, but the median car has only `r f(stat_of("Complaints per car", "Median"), 0)`. A few very popular cars pull the average up.
+* **IQR** is the range of the middle half (Q3 − Q1).
+* **Age −1** means a car was reported before its model year began.
+* vPIC lists no engine size for `r comma(sum(is.na(per_vehicle$engine_litres)))` cars, so N is lower.
+
+Row {data-height=420}
+---------------------------------------------------------------------
+
+### Complaints per car {data-width=500}
+
+```{r stats-hist}
+h <- per_vehicle %>% count(bin = cut(complaints, c(0, 1, 3, 10, 30, 100, 300, 1000, Inf), c("1", "2–3", "4–10", "11–30", "31–100", "101–300", "301–1,000", "Over 1,000")))
+plot_ly(h, x = ~bin, y = ~n, type = "bar", marker = list(color = GOLD), hovertemplate = "%{x} complaints: %{y:,} cars<extra></extra>") %>% styled("Complaints about the car", "Cars", legend = FALSE)
+```
+
+### Car age when reported {data-width=500}
+
+```{r stats-age}
+plot_ly(tibble(age = filed_age) %>% count(age), x = ~age, y = ~n, type = "bar", marker = list(color = RUST), hovertemplate = "Age %{x}: %{y:,} complaints<extra></extra>") %>% styled("Age of the car (years)", "Complaints", legend = FALSE)
+```
+
+Row {data-height=680}
+---------------------------------------------------------------------
+
+### Reports per car, by type of part {data-width=700}
+
+```{r stats-part}
+stats_kbl(stats_part)
+```
+
+### What it shows {data-width=300}
+
+* **`r stats_part$"Type of part"[1]`** has the highest average (`r f(stats_part$Mean[1], 0)` reports per car).
+* **The most common value is 0** for every type of part. Most cars have few or no reports about any one part.
+* The SD is larger than the mean everywhere. Counts this uneven break the rules of an ordinary ANOVA, so the ANOVA page uses a log scale.
+
+ANOVA: Part Failures {data-navmenu="Exploratory Analysis"}
+=====================================================================
+
+Row {data-height=330}
+---------------------------------------------------------------------
+
+### The question {data-width=500}
+
+**Do some types of part get more reports than others?**
+
+* **H₀:** all `r av_k` types of part have the same average (on a log scale).
+* **H₁:** at least one is different.
+
+<div class="callout">
+
+**Answer.** Yes. We reject H₀ (F = `r f(av_1$table[1, 4], 1)`, p `r pval(av_1$table[1, 5])`). The type of part explains `r pct(av_r2, 0)` of the variation. `r av_med$part[1]` and `r tolower(av_med$part[2])` get the most reports, and `r tolower(tail(av_med$part, 1))` the fewest.
+
+</div>
+
+### ANOVA table {data-width=500}
+
+```{r anova-table}
+tibble(Source = c("Type of part", "Residuals", "Total"), df = c(av_1$table$Df, sum(av_1$table$Df)), `Sum of squares` = f(c(av_1$table[, 2], sum(av_1$table[, 2])), 1), `Mean square` = c(f(av_1$table[, 3], 2), "—"),
+       F = c(f(av_1$table[1, 4], 2), "—", "—"), `p-value` = c(pval(av_1$table[1, 5]), "—", "—")) %>% nice_kbl(caption = paste(av_m, "car models, each with one randomly chosen type of part"))
+```
+
+F = variation between types of part ÷ variation within them. If H₀ were true, F would be close to 1.
+
+Row {data-height=620}
+---------------------------------------------------------------------
+
+### Reports per car model, by type of part {data-width=680}
+
+```{r anova-box}
+plot_ly(av %>% mutate(part = factor(part, rev(as.character(av_med$part)))), x = ~n + 1, y = ~part, type = "box", text = ~car_model, line = list(color = GOLD, width = 1.5), fillcolor = "rgba(164,80,25,0.55)", marker = list(color = RED, size = 4, opacity = 0.7), boxpoints = "outliers") %>%
+  styled("Reports about one car model (log scale)", "", legend = FALSE) %>% layout(xaxis = list(type = "log", tickvals = c(1, 11, 101, 1001, 5001), ticktext = c("0", "10", "100", "1,000", "5,000")))
+```
+
+### What it shows {data-width=320}
+
+* The line in each box is the median, the box is the middle half, and red dots are unusual models.
+* **Most reported:** `r av_med$part[1]` (median `r f(av_med$median[1], 0)` per model), `r tolower(av_med$part[2])` (`r f(av_med$median[2], 0)`) and `r tolower(av_med$part[3])` (`r f(av_med$median[3], 0)`).
+* **Least reported:** `r tolower(tail(av_med$part, 1))` (`r f(tail(av_med$median, 1), 0)`).
+* `r sum(av_pair_p < 0.05)` of the `r length(av_pair_p)` pairs of parts clearly differ. The top two do `r if ("Engine" %in% av_same) "not: engine and electrical system are about level" else "too"`.
+* **Reported most is not the same as failing most.** Owners may report some problems more readily than others.
+
+Row {data-height=400}
+---------------------------------------------------------------------
+
+### QQ plot: raw counts (fails) {data-width=333}
+
+```{r anova-qq-raw}
+qq_plot(av_raw, RED)
+```
+
+### QQ plot: the version we used (passes) {data-width=333}
+
+```{r anova-qq}
+qq_plot(resid(av_1$m), GOLD)
+```
+
+### Residuals vs. fitted: the version we used {data-width=333}
+
+```{r anova-resid}
+plot_ly(x = fitted(av_1$m), y = resid(av_1$m), text = av_1$g, type = "scatter", mode = "markers", marker = list(size = 6, color = GOLD, opacity = 0.8), hovertemplate = "%{text}: residual %{y:.2f}<extra></extra>") %>%
+  styled("Group average (log scale)", "Residual", legend = FALSE, shapes = list(list(type = "line", x0 = 0, x1 = 1, xref = "paper", y0 = 0, y1 = 0, line = list(dash = "dash", color = TEXT))))
+```
+
+Row {data-height=430}
+---------------------------------------------------------------------
+
+### Does it meet the assumptions? {data-width=600}
+
+```{r anova-checks}
+ok <- function(p) ifelse(p >= 0.05, "Pass", "Fail")
+av_checks %>% transmute(Version, `Shapiro-Wilk W` = f(W, 3), `Normal residuals? (p)` = paste0(ok(shapiro_p), " (", pval(shapiro_p), ")"), `Levene F` = f(levene_F, 2), `Equal variance? (p)` = paste0(ok(levene_p), " (", pval(levene_p), ")"),
+                        `Independent rows?` = c("Fail", "Handled by blocks", "Pass")) %>% nice_kbl() %>% column_spec(1, bold = TRUE) %>% row_spec(3, background = "#5E3214")
+```
+
+* **Shapiro-Wilk** tests for normal residuals. **Levene** (around the median) tests for equal variance. Above 0.05, we found no clear violation.
+* QQ dots on the dashed line mean normal residuals.
+
+### How we made it fit {data-width=400}
+
+* **Log scale:** log(reports + 1) tames the few huge counts. We used the `r av_m` models with at least 100 reports.
+* **Independence:** each model has a count for all `r av_k` parts, and those are related. So each model was given one part at random.
+* **Not a lucky draw?** We repeated it 1,000 times. H₀ was rejected in `r pct(mean(av_many$p < 0.05), 0)` of draws, but both assumption tests passed in only `r pct(mean(av_many$shapiro_p >= 0.05 & av_many$levene_p >= 0.05), 0)`.
+* **Backups agree.** Welch's ANOVA doesn't need equal variance (p `r pval(av_1$welch)`). Friedman's test needs no normality and uses all rows (p `r pval(av_fried$p.value)`).
+
 Metrics Guide
 =====================================================================
 
@@ -898,8 +1094,13 @@ tribble(~Metric, ~Formula, ~`What it tells you`, ~`No skill`,
   "Design effect", "variance with whole car models ÷ variance with rows", "How far related rows inflate a likelihood ratio. The corrected LR is divided by it.", "1.00",
   "Penalty (lambda)", "− log-likelihood / n + lambda · size of the coefficients", "Shrinks weak coefficients toward zero. Features are scaled first, so all are treated alike.", "—",
   "BIC", "deviance + (number of parameters) · ln(n)", "Fit with a penalty for every extra feature. Lower is better.", "—",
-  "Propensity score", "P(problem group | past reports, age, brand, year)", "How likely a car was to have last year’s problems. Weighting each car by 1 / score makes the groups more alike. Used on the Can We Say Why? page.", "—",
-  "Balance gap", "largest difference between group averages / standard deviation", "Whether the weighting worked. Below 0.1 is usually called balanced; 0 means the groups match.", "—",
+  "Propensity score", "e(x) = P(treated | past reports, recalls, age, brand)", "How likely a car was to have the problem. Treated and untreated cars with similar scores are paired. Used on the Can We Say Why? page.", "—",
+  "Balance gap", "(treated average − control average) / standard deviation", "Whether the pairing worked. Below 0.1 counts as balanced; 0 means the groups match.", "0.00",
+  "Treatment effect", "average of (Y treated − Y control) over all pairs", "How much more often treated cars get an engine report.", "0.00",
+  "McNemar’s test", "pairs where only the treated car failed vs. only the control car", "If the problem made no difference, both would be equally common.", "—",
+  "ANOVA F", "variation between groups / variation within groups", "Whether group averages differ. Used on the ANOVA page.", "1.00",
+  "Shapiro-Wilk W", "how closely the residuals follow a normal curve", "1 is a perfect match. A p-value below 0.05 means they are not normal.", "—",
+  "Levene’s test", "ANOVA F on each value’s distance from its group median", "Whether groups have equal variance. A p-value below 0.05 means they don’t.", "1.00",
   "Seriousness", "complaints with a crash or fire / all complaints", "How serious a type of part is, using complaints that name only that part.", "—"
 ) %>% nice_kbl() %>% column_spec(1, bold = TRUE, width = "13em")
 ```
@@ -1165,7 +1366,7 @@ future %>% group_by(car) %>% slice_max(p, n = 3, with_ties = FALSE) %>% ungroup(
 Can We Say Why? {data-navmenu="Results"}
 =====================================================================
 
-Row {data-height=400}
+Row {data-height=430}
 ---------------------------------------------------------------------
 
 ### The question {data-width=540}
@@ -1174,22 +1375,100 @@ Row {data-height=400}
 
 <div class="callout">
 
-**Answer.** We can't say *why* with this data.
+**Answer.** There is a sign of a link, but not proof of a cause.
 
-* **Earlier failures:** cars with more problems last year get more reports this year. But seat problems look as harmful to an engine as electrical ones, so this is not proof of a cause.
+* **Earlier failures:** after an electrical problem, an engine report is `r round(100 * why_row("Electrical system")$effect)` points more likely than for similar cars without one. But unrelated parts, such as seats, also show about `r round(100 * why_net$check)` points.
 * **Serious vs. minor:** engine complaints involve a crash or fire `r f(serious_of("Engine") / serious_of("Windows and wipers"), 0)` times as often as wiper complaints. Counting serious parts for more did not improve the predictions.
 
 </div>
 
-### What it could have told us {data-width=460}
+### Hypotheses {data-width=460}
 
-*Hypothetical: only if the seat check below had passed.*
+* **H₀:** an electrical problem makes no difference to the chance of an engine report the next year. E[Y(1) − Y(0)] = 0
+* **H₁:** it does make a difference. E[Y(1) − Y(0)] ≠ 0
 
-* **One part is enough:** an electrical problem alone adds `r round(100 * why_row("Electrical only")$effect)` points to the chance of an engine report.
-* **Several parts add up:** electrical and fuel problems together add `r round(100 * why_row("Electrical + fuel system")$effect)` points.
-* **They don't make each other worse:** beyond the two separate effects, having both changes the chance by only `r pts(why_extra$effect)` (95% range `r pts(why_extra$low)` to `r pts(why_extra$high)` points).
+| Group | Who is in it |
+|---|---|
+| **Treated** | Cars with an electrical report in `r WHY_YEAR` |
+| **Control (untreated)** | Similar cars with none in `r WHY_YEAR` |
 
-A garage could then check the engine early after an electrical repair, and put serious parts first.
+**Result:** `r if (why_row("Electrical system")$p < 0.05) "we reject H₀" else "we can't reject H₀"` (McNemar's test, p = `r pval(why_row("Electrical system")$p)`). An engine report followed for `r pct(why_row("Electrical system")$Treated, 0)` of treated and `r pct(why_row("Electrical system")$Control, 0)` of control cars.
+
+Row {data-height=470}
+---------------------------------------------------------------------
+
+### Extra chance of an engine report, treated vs. control {data-width=640}
+
+```{r why-plot}
+why_e %>% mutate(label = fct_rev(factor(paste0(ifelse(part %in% WHY[3:4], "Check: ", ""), part), c(WHY[1:2], paste0("Check: ", WHY[3:4])))), design = fct_inorder(design), at = as.integer(label) + ifelse(str_detect(design, "only"), 0.14, -0.14)) %>%
+  plot_ly(x = ~effect, y = ~at, color = ~design, colors = c(RED, GOLD), symbol = ~design, symbols = c("circle", "diamond"), type = "scatter", mode = "markers", marker = list(size = 13), text = ~label,
+          error_x = ~list(type = "data", symmetric = FALSE, array = high - effect, arrayminus = effect - low, thickness = 2, width = 5),
+          customdata = ~paste0(pts(low), " to ", pts(high)), hovertemplate = "%{text}: %{x:+.0%} (95% range %{customdata} points)<extra></extra>") %>%
+  styled("Treated minus control", "", shapes = list(list(type = "line", x0 = 0, x1 = 0, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = GREY)))) %>%
+  layout(xaxis = list(tickformat = "+.0%"), yaxis = list(tickvals = 1:4, ticktext = c(paste0("Check: ", rev(WHY[3:4])), rev(WHY[1:2])), range = c(0.5, 4.5)))
+```
+
+### What it shows {data-width=360}
+
+* **Red** is the main test: one row per car. **Gold** repeats it for six years, which narrows the ranges.
+* **The checks should sit at zero.** Seats and wipers shouldn't break an engine, yet over six years they average `r pts(why_net$check)` points. That part is probably popularity.
+* **What is left:** electrical minus the checks is `r pts(why_net$effect)` points (95% range `r pts(why_net$low)` to `r pts(why_net$high)`).
+* Our first version compared cars less carefully and found +19 for seats. It used history from the same year as the problem.
+
+Row {data-height=480}
+---------------------------------------------------------------------
+
+### Were the two groups alike? {data-width=640}
+
+```{r why-balance}
+why_1$balance %>% mutate(Feature = fct_rev(fct_inorder(Feature))) %>% pivot_longer(-Feature, names_to = "when", values_to = "gap") %>% mutate(when = fct_inorder(paste(when, "matching"))) %>%
+  plot_ly(x = ~abs(gap), y = ~Feature, color = ~when, colors = c(RED, GOLD), symbol = ~when, symbols = c("x", "circle"), type = "scatter", mode = "markers", marker = list(size = 11), hovertemplate = "%{y}: %{x:.2f} SDs<extra>%{fullData.name}</extra>") %>%
+  styled("Balance gap between treated and control (SDs)", "", shapes = list(list(type = "line", x0 = 0.1, x1 = 0.1, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = TEXT))))
+```
+
+### How it works {data-width=360}
+
+1. **Score.** Logistic regression gives each car's chance of being treated: e(x) = P(T = 1 | x). It uses only reports from before `r WHY_YEAR`, plus recalls, age and brand.
+2. **Match.** Pair each car with the closest one from the other group, within 0.2 SDs of logit e(x).
+3. **Compare.** Average the difference within pairs: Σ(Yₜ − Y꜀) / pairs.
+
+* The gap fell from up to `r f(max(abs(why_1$balance$Before)), 1)` to `r f(max(abs(why_1$balance$After)), 2)` SDs. Below 0.1 (dashed line) counts as balanced.
+* `r why_row("Electrical system")$Pairs` of `r comma(why_1$n_treated)` treated cars found a match. The result only speaks for cars like those.
+
+Row {data-height=460}
+---------------------------------------------------------------------
+
+### Does it follow the rules, including SUTVA? {data-width=1000}
+
+```{r why-rules}
+tribble(~Rule, ~`What it means`, ~`What we checked`, ~Verdict,
+  "Random assignment", "A coin flip decides who is treated.", "Not possible: nobody assigns car problems. Matching imitates it, but only for what we measured.", "Not met",
+  "SUTVA 1: no interference", "One car’s problem doesn’t change another car’s outcome.", paste0("Electrical reports on other model years of the same model shifted untreated cars by ", pts(why_spill[["effect"]]), " points (p = ", pval(why_spill[["p"]]), "). News and recalls could still link cars."), "No clear violation",
+  "SUTVA 2: one version of treatment", "Every treated car gets the same treatment.", paste0("It varies. The effect is ", paste0(pts(why_dose$effect), " points with ", why_dose$dose, collapse = ", "), " electrical reports, and an electrical problem can be many things."), "Not met",
+  "One row per car", "A car is treated or control, never both.", paste0("True for the ", WHY_YEAR, " test. In the six-year version cars repeat, so whole car models are redrawn for the ranges."), "Met",
+  "Overlap", "Every car could have been in either group.", paste0("Only ", pct(why_row("Electrical system")$Pairs / why_1$n_treated, 0), " of treated cars had a similar untreated car."), "Partly met",
+  "Nothing important left out", "No hidden cause of both problems.", paste0("The check parts should show 0 but show ", pts(why_net$check), ". We have no sales numbers."), "Not met",
+  "No false alarms", "A fake treatment should do nothing.", paste0("We gave out fake treatments at random 100 times. ", round(100 * why_fake), " gave a significant result (about 5 or fewer is fine)."), "Met"
+) %>% nice_kbl() %>% column_spec(1, bold = TRUE, width = "15em") %>% column_spec(4, bold = TRUE, width = "9em")
+```
+
+**So this can't prove a cause.** Three rules are not met, and no method can fix that without a real experiment or better data. Sales numbers and repair records would help most.
+
+Row {data-height=330}
+---------------------------------------------------------------------
+
+### One problem or several? {data-width=560}
+
+```{r why-table}
+why_combo %>% transmute(`Problem in 2024` = Problem, Pairs, Treated = pct(Treated, 0), Control = pct(Control, 0), `Extra chance (points)` = pts(effect), `95% range` = rng(why_combo), `p-value` = pval(p)) %>%
+  nice_kbl(caption = "Engine report in 2025. Control cars had neither problem")
+```
+
+### What it shows {data-width=440}
+
+* **One problem already shows** a higher chance (fuel alone is borderline), and two add up to more. Both together (`r pts(why_combo$effect[3])`) is close to the two added (`r pts(sum(why_combo$effect[1:2]))`).
+* These include the points that the check parts also show, and the ranges are wide.
+* **Owners' view:** `r pct(1 - parts_named, 0)` of complaints name one type of part and `r pct(parts_named, 0)` name several. That does not show which broke first.
 
 Row {data-height=430}
 ---------------------------------------------------------------------
@@ -1207,26 +1486,6 @@ plot_ly(around_n, x = ~ifelse(others == 8, "8+", others), y = ~rate, type = "bar
 * Only parts with no report of their own last year.
 * Their chance of a report climbs from `r pct(first(around_n$rate), 0)` to `r pct(last(around_n$rate), 0)` as more of the car's other parts have problems.
 * **This is a link, not a cause.** Popular cars get more reports about everything.
-
-Row {data-height=460}
----------------------------------------------------------------------
-
-### Extra chance of an engine report, by last year's problems {data-width=640}
-
-```{r why-plot}
-why_e %>% mutate(cause = fct_rev(fct_inorder(cause)), test = fct_inorder(test)) %>%
-  plot_ly(x = ~effect, y = ~cause, color = ~test, colors = c(RED, GOLD), symbol = ~test, symbols = c("circle", "diamond"), type = "scatter", mode = "markers", marker = list(size = 13),
-          error_x = ~list(type = "data", symmetric = FALSE, array = high - effect, arrayminus = effect - low, thickness = 2, width = 5),
-          customdata = ~paste0(pts(low), " to ", pts(high)), hovertemplate = "%{y}: %{x:+.0%} (95% range %{customdata} points)<extra></extra>") %>%
-  styled("Compared with having neither problem", "", shapes = list(list(type = "line", x0 = 0, x1 = 0, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = GREY)))) %>%
-  layout(xaxis = list(tickformat = "+.0%", rangemode = "tozero"))
-```
-
-### What it shows {data-width=360}
-
-* **Red:** problems that could plausibly harm an engine.
-* **Gold:** a check with parts that should not. These should sit on the dashed line, at zero. They don't.
-* The likely reason: popular, heavily reported cars get more reports about everything, and we have no sales numbers to correct for that.
 
 Row {data-height=560}
 ---------------------------------------------------------------------
@@ -1252,26 +1511,6 @@ plot_ly(serious, x = ~share, y = ~fct_inorder(part), type = "bar", orientation =
 
 * **Too detailed for this data:** complaints say "engine" or "tires", not melted O-rings or a faulty tire pressure sensor (TPMS).
 
-Row {data-height=470}
----------------------------------------------------------------------
-
-### Cars with an engine report in the next 12 months {data-width=560}
-
-```{r why-table}
-why_tab %>% transmute(`Problems last year` = Group, `Car-years` = Rows, `Before weighting` = pct(Before, 0), `After weighting` = pct(After, 0)) %>%
-  nice_kbl(caption = paste0(comma(nrow(why_d)), " car-years, 2017 to 2025")) %>%
-  pack_rows("Could plausibly matter", 1, 4) %>% pack_rows("Should not matter (check)", 5, 8)
-```
-
-### How it was tested {data-width=440}
-
-* **Propensity scores** for four groups: neither problem, only the first, only the second, or both. Cars are weighted so the groups have similar past reports, age, brand and year.
-* **Not fully balanced.** The largest gap between groups fell from `r f(why_left[["before"]], 1)` to `r f(why_left[["after"]], 1)` standard deviations. Below 0.1 is usually called balanced.
-* **Real complaints, not synthetic data.**
-* **Owners' view:** `r pct(1 - parts_named, 0)` of complaints name one type of part and `r pct(parts_named, 0)` name several. That does not show which broke first.
-
-**What would help:** sales numbers, to count reports per car sold, and repair records that show which part broke first.
-
 Conclusions
 =====================================================================
 
@@ -1286,7 +1525,8 @@ tribble(~Question, ~Answer, ~Evidence,
   "Which types of part fail most?", paste(by_part$Part[1:3], collapse = ", "), paste0("Reported on ", pct(by_part$Actual[1], 0), ", ", pct(by_part$Actual[2], 0), " and ", pct(by_part$Actual[3], 0), " of cars in 2025"),
   "Which model works, and why?", "Penalized logistic regression", paste0("Failures repeat, and scaled report counts, car age and type of part capture that. The penalty keeps many combined features in check. PR AUC: ", f(T_log$`PR AUC`, 3), " vs. ", f(T_bic$`PR AUC`, 3), " with BIC and ", f(T_rf$`PR AUC`, 3), " for the forest"),
   "Does vPIC help?", "It improves the fit, but barely the scores", paste0(sum(kept %in% vpic_x), " of 10 vPIC features stay after BIC, which falls by ", f(bic_without_vpic - now$bic, 0), " with them. Past reports carry most of the signal"),
-  "Can we say why a part fails?", "Not with this data", "Cars with more problems get more reports, but unrelated parts look just as harmful as related ones"
+  "Can we say why a part fails?", "Only a hint, not proof", paste0("An electrical problem adds ", round(100 * why_row("Electrical system")$effect), " points to the chance of an engine report. About ", round(100 * why_net$check), " of those also appear for unrelated parts"),
+  "Do some types of part get more reports?", "Yes", paste0("ANOVA: F = ", f(av_1$table[1, 4], 1), ", p ", pval(av_1$table[1, 5]), ". ", av_med$part[1], " and ", tolower(av_med$part[2]), " lead")
 ) %>% nice_kbl() %>% column_spec(1:2, bold = TRUE)
 ```
 
@@ -1327,7 +1567,10 @@ Row
 * Liang, K.-Y., & Zeger, S. L. (1986). Longitudinal data analysis using generalized linear models. *Biometrika, 73*(1), 13–22. <https://doi.org/10.1093/biomet/73.1.13>
 * Friedman, J., Hastie, T., & Tibshirani, R. (2010). Regularization paths for generalized linear models via coordinate descent. *Journal of Statistical Software, 33*(1). <https://doi.org/10.18637/jss.v033.i01>
 * Rosenbaum, P. R., & Rubin, D. B. (1983). The central role of the propensity score in observational studies for causal effects. *Biometrika, 70*(1), 41–55. <https://doi.org/10.1093/biomet/70.1.41>
-* Lopez, M. J., & Gutman, R. (2017). Estimation of causal effects with multiple treatments: A review and new ideas. *Statistical Science, 32*(3), 432–454. <https://doi.org/10.1214/17-STS612>
+* Austin, P. C. (2011). An introduction to propensity score methods for reducing the effects of confounding in observational studies. *Multivariate Behavioral Research, 46*(3), 399–424. <https://doi.org/10.1080/00273171.2011.568786>
+* VanderWeele, T. J., & Hernán, M. A. (2013). Causal inference under multiple versions of treatment. *Journal of Causal Inference, 1*(1), 1–20. <https://doi.org/10.1515/jci-2012-0002>
+* Delacre, M., Leys, C., Mora, Y. L., & Lakens, D. (2019). Taking parametric assumptions seriously: Arguments for the use of Welch's F-test instead of the classical F-test in one-way ANOVA. *International Review of Social Psychology, 32*(1), 13. <https://doi.org/10.5334/irsp.198>
+* NIST/SEMATECH. *e-Handbook of Statistical Methods*: [ANOVA](https://www.itl.nist.gov/div898/handbook/prc/section4/prc433.htm), [Levene's test](https://www.itl.nist.gov/div898/handbook/eda/section3/eda35a.htm), [Shapiro-Wilk test](https://www.itl.nist.gov/div898/handbook/prc/section2/prc213.htm).
 * Shi, X., Miao, W., & Tchetgen Tchetgen, E. (2020). A selective review of negative control methods in epidemiology. *Current Epidemiology Reports, 7*(4), 190–202. <https://doi.org/10.1007/s40471-020-00243-4>
 * Schwarz, G. (1978). Estimating the dimension of a model. *Annals of Statistics*, 6(2), 461–464. <https://doi.org/10.1214/aos/1176344136>
 * Wilks, S. S. (1938). The large-sample distribution of the likelihood ratio for testing composite hypotheses. *Annals of Mathematical Statistics*, 9(1), 60–62. <https://doi.org/10.1214/aoms/1177732360>
