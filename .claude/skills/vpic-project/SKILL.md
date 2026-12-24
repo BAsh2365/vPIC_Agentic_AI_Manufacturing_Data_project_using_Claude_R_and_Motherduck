@@ -45,7 +45,7 @@ DuckDB for R has no MotherDuck extension on Windows, so the dashboard reads parq
 ## Rules
 
 1. **Secrets** live only in environment variables. Never write, print or commit a token or password.
-   `flights/postgres_mirror/create_readonly_role.sql` is committed with a placeholder. Check it before every commit, and don't use `git add -A`.
+   The SQL that creates the read-only Postgres role is kept only on the owner's computer. Never commit it, and don't use `git add -A`.
 2. **Ask the owner before pushing**, and run `git fetch` first: the owner also edits on GitHub.
 3. Bronze keeps values exactly as loaded. Silver cleans and logs every change. Gold is for analysis.
 4. Loads replace tables, so running one twice gives the same result.
