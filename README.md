@@ -315,8 +315,16 @@ The code and the statistics were each reviewed by a separate Claude agent that s
 │   ├── sql/                     The queries it runs
 │   └── data/                    Parquet files the dashboard reads
 ├── tests/                       Automated tests and expected row counts
+│   ├── test_dashboard.py        Quick checks of the dashboard's data and charts
+│   └── test_dashboard.R         Runs every dashboard panel and rechecks the statistics
 ├── .claude/skills/vpic-project/ Setup, data science rules and review standards for agents
-└── docs/                        Architecture and data model diagrams, screenshot, the plan and the reviews
+├── docs/
+│   ├── ai-log.md                What was asked, done and corrected with the AI
+│   ├── reviews/                 Code and statistics reviews, and the status of each finding
+│   ├── superpowers/plans/       The written plan for the bronze layer
+│   ├── screenshots/             Dashboard screenshot
+│   └── architecture-phase-*.webp       Architecture diagrams for phases 1 and 2
+└── requirements-dev.txt         Python packages for the tests
 ```
 
 ## Sources
