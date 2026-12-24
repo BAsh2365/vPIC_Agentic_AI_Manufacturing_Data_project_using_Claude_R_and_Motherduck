@@ -1,6 +1,6 @@
 # AI log
 
-The main points of conversation between Bhargav Ashok and Claude Code (Claude Opus 5.6) on this project, December 22 to 23, 2026.
+The main points of conversation between Bhargav Ashok and Claude Code (Claude Opus 5.6) on this project, December 22 to 24, 2026.
 
 Claude wrote this log from the session transcript. Requests are summarized, not quoted. Links point to the commit where each change landed. Numbers are the ones reported at the time; where a later step corrected one, the log says so.
 
@@ -128,6 +128,17 @@ Claude wrote this log from the session transcript. Requests are summarized, not 
 - **Answered:** they are two summary scores from PCA. The first is mostly engine or not, and the second is mostly airbags against electronics. Together they show 32% of the differences between cars, and the groups overlap a lot (silhouette 0.12).
 - **Done:** the axes now have names that say this ([2bf5344](https://github.com/BAsh2365/vPIC_Agentic_AI_Manufacturing_Data_project_using_Claude_R_and_Motherduck/commit/2bf5344)).
 
+### 9. Audit the dashboard's cleaning, statistics and charts
+
+- **Asked:** check the cleaning steps (blanks, fill-ins, and whether they should be 0 or blank), confirm them with plots, recheck the model statistics, check that charts are readable, and run every code panel.
+- **Cleaning:** the complaints have no blanks. In vPIC, engine size is unknown for 538 of 1,950 cars and the cylinder count for 586. A new Data Quality page shows this, with the choice made for each field and why.
+- **Zero or blank?** Zero for report counts, because no report really means none. Blank for averages. In the model, a 0 plus a flag that means "unknown".
+- **Effect on the results:** none that matters. PR AUC stays at 0.787 with zeros, medians or no vPIC features at all.
+- **Statistics:** the test rows, scores, logistic regression, ANOVA and the treated vs. control p-value were recalculated in Python and matched. The matching itself and the two tuned models were not refitted in Python.
+- **Charts:** 18 of 30 charts had an axis with no name, and some labels were unclear. All 33 now name both axes. The car lookup also said "100.0%" where the watchlist said "> 99%"; both now say "> 99%".
+- **Done:** every panel ran without an error. Two test files now check the dashboard: a quick one in Python, and one in R that runs every panel.
+- **Feedback from the AI:** 157 cars have no cylinder count and no flag for it. Adding one didn't improve the model, so it is written down instead of changed.
+
 ## What the AI got wrong
 
 | Mistake | How it was found | Correction |
@@ -137,4 +148,6 @@ Claude wrote this log from the session transcript. Requests are summarized, not 
 | Said "we reject H₀" | Statistics review | Withdrawn. The groups differ, but the test also flags unrelated parts |
 | Included cars whose first complaint came after the start date | Code review | Removed. Electrical problems alone went from +10 to +6 points, which could be zero |
 | Used a car age one year too low in the forecasts | Statistics review | Fixed |
+| Labeled blank engine sizes "such as electric cars" | Dashboard audit | Only 84 of those 538 cars are listed as hybrid or electric. The label now says "not listed" |
+| Left an axis name off 18 of 30 charts | Dashboard audit | Added, with a test |
 | A bug in the deploy script made the first Flight run fail | The failed run | Fixed, with a test |

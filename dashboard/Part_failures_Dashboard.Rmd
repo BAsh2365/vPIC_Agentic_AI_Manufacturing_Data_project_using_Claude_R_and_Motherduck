@@ -60,7 +60,7 @@ styled <- function(p, x = "", y = "", pct_y = FALSE, legend = TRUE, ...) {
   p %>% layout(font = list(family = "Inter, 'Segoe UI', Arial, sans-serif", size = 13, color = TEXT), paper_bgcolor = "rgba(0,0,0,0)",
                plot_bgcolor = "rgba(0,0,0,0)", margin = list(t = 10, r = 10, b = 40, l = 10), showlegend = legend, legend = list(orientation = "h", y = -0.18),
                xaxis = list(title = x, gridcolor = GRID, zeroline = FALSE, automargin = TRUE),
-               yaxis = c(list(title = y, gridcolor = GRID, zeroline = FALSE, automargin = TRUE), if (pct_y) list(tickformat = ".0%")),
+               yaxis = c(list(title = list(text = y, standoff = 12), gridcolor = GRID, zeroline = FALSE, automargin = TRUE), if (pct_y) list(tickformat = ".0%")),
                hoverlabel = list(font = list(family = "Inter, 'Segoe UI', Arial, sans-serif"))) %>%
     layout(...) %>% config(displayModeBar = FALSE, responsive = TRUE)
 }
@@ -163,7 +163,7 @@ cm_plot <- function(y, hit) {
   xs <- c("Not flagged", "Flagged"); ys <- c("Did not fail", "Failed")
   plot_ly(x = xs, y = ys, z = z, type = "heatmap", colorscale = list(c(0, "#2E1C15"), c(1, RUST)), zmin = 0, zmax = 1, showscale = FALSE, hoverinfo = "skip") %>%
     add_annotations(x = rep(xs, each = 2), y = rep(ys, 2), text = paste0("<b>", comma(as.vector(n)), "</b><br>", pct(as.vector(z), 0)), showarrow = FALSE,
-                    font = list(size = 15, color = TEXT)) %>% styled(legend = FALSE)
+                    font = list(size = 15, color = TEXT)) %>% styled("Model's guess", "What happened in 2025", legend = FALSE)
 }
 ```
 
@@ -426,7 +426,7 @@ labels <- c(part = "Type of part", l_part_all = "Reports on this part, ever", l_
             l_car_all = "Reports on this car, ever", l_car_12m = "Reports on this car, last 12 months", age = "Age of the car", age2 = "Age of the car, squared",
             l_sibling_12m = "Same part, other model years", l_make_part_rate = "Same part, same brand", l_part_rate = "Same part, all cars",
             repeat_12m = "Combined: last year's reports on the part × on the car", repeat_age = "Combined: reports on the part, ever × age", in_vpic = "Listed in vPIC", engine_litres = "Engine size (vPIC)",
-            cylinders = "Cylinders (vPIC)", no_engine_size = "No engine size, such as electric cars (vPIC)", engine_options = "Number of engine options (vPIC)", plants = "Number of plants that build it (vPIC)", turbo = "Turbo offered (vPIC)",
+            cylinders = "Cylinders (vPIC)", no_engine_size = "Engine size not listed (vPIC)", engine_options = "Number of engine options (vPIC)", plants = "Number of plants that build it (vPIC)", turbo = "Turbo offered (vPIC)",
             electrified = "Hybrid or electric version (vPIC)", built_in_usa = "Built in the USA (vPIC)", body = "Body type (vPIC)")
 set.seed(SEED)
 drivers <- tibble(feature = c("part", setdiff(X_pen, "age2"))) %>% mutate(loss = map_dbl(feature, function(v) {
@@ -440,6 +440,40 @@ history <- test %>% mutate(History = factor(case_when(part_12m > 0 ~ "Reported i
   group_by(History) %>% summarise(Rows = n(), `Failed in 2025` = mean(y), `PR AUC` = ap_f(y, p), `ROC AUC` = auc_f(y, p), .groups = "drop")
 calib <- test %>% mutate(bin = pmin(floor(p * 10), 9)) %>% group_by(bin) %>% summarise(said = mean(p), happened = mean(y), n = n())
 brier <- mean((test$p - test$y)^2)
+```
+
+```{r data-quality, include=FALSE}
+# What was blank before anything was filled in. Missing = the car is not in vPIC at all, or vPIC has it but leaves the field blank
+dq_cars <- as_tibble(specs) %>% transmute(make, model, model_year, listed = !is.na(vpic_model), electrified = coalesce(electrified, FALSE), `Body type` = is.na(body_class), `Engine size` = is.na(engine_litres),
+                                          Cylinders = is.na(cylinders), `Plant` = coalesce(as.numeric(plants), 0) == 0)
+dq_miss <- dq_cars %>% pivot_longer(`Body type`:Plant, names_to = "Field", values_to = "blank") %>% group_by(Field) %>% summarise(absent = sum(!listed), blank = sum(blank & listed), .groups = "drop") %>% arrange(absent + blank)
+dq_miss_of <- function(f) with(dq_miss, (absent + blank)[Field == f])
+dq_no_flag <- sum(dq_cars$Cylinders & !dq_cars$`Engine size`)      # cylinders filled with 0 while the engine size flag says "listed"
+dq_rates <- test %>% select(-any_of("electrified")) %>% left_join(dq_cars, by = c("make", "model", "model_year")) %>%
+  group_by(Cars = factor(case_when(!listed ~ "Not in vPIC", `Engine size` ~ "In vPIC, engine size blank", Cylinders ~ "In vPIC, only cylinders blank", TRUE ~ "In vPIC, both known"), c("In vPIC, both known", "In vPIC, only cylinders blank", "In vPIC, engine size blank", "Not in vPIC"))) %>%
+  summarise(N = n_distinct(car), actual = mean(y), said = mean(p), ap = ap_f(y, p), .groups = "drop")
+# Does the way blanks are filled change the result? Refit the penalized model with other choices and score 2025 again
+dq_raw <- select(as_tibble(specs), make, model, model_year, litres_raw = engine_litres, cyl_raw = cylinders); dq_mid <- map_dbl(dq_raw[4:5], median, na.rm = TRUE)
+dq_set <- map(list(train = train, valid = valid, test = test), ~ left_join(.x, dq_raw, by = c("make", "model", "model_year")) %>%
+  mutate(no_cyl = as.numeric(is.na(cyl_raw)), litres_mid = coalesce(litres_raw, dq_mid[[1]]), cyl_mid = coalesce(cyl_raw, dq_mid[[2]])))
+for (v in c("no_cyl", "litres_mid", "cyl_mid")) { dq_m <- mean(dq_set$train[[v]]); dq_s <- sd(dq_set$train[[v]]); dq_set <- map(dq_set, function(d) { d[[v]] <- (d[[v]] - dq_m) / dq_s; d }) }
+dq_x <- list(`Median, plus a flag for each field` = c(setdiff(X_pen, c("engine_litres", "cylinders")), "litres_mid", "cyl_mid", "no_cyl"), `Zero, no flags` = setdiff(X_pen, c("in_vpic", "no_engine_size")), `Leave out all vPIC features` = setdiff(X_pen, vpic_x))
+dq_fit <- function(v, sets, hist_x, alpha) {
+  library(Matrix); X <- lapply(sets, function(d) sparse.model.matrix(as.formula(paste("~ part * (", paste(v, collapse = " + "), ") + (", paste(intersect(hist_x, v), collapse = " + "), ")^2")), d)[, -1])
+  ap <- function(y, s) { y <- y[order(-s)]; sum(cumsum(y)[y == 1] / which(y == 1)) / sum(y) }
+  m <- glmnet::glmnet(X$train, sets$train$y, family = "binomial", alpha = alpha, nlambda = 25, lambda.min.ratio = 1e-4)
+  as.numeric(predict(m, X$test, s = m$lambda[which.max(apply(predict(m, X$valid), 2, function(p) ap(sets$valid$y, p)))], type = "response"))
+}
+workers <- parallel::makeCluster(3)
+dq_p <- parallel::parLapply(workers, dq_x, dq_fit, sets = map(dq_set, ~ as.data.frame(.x[unique(c("y", "part", unlist(dq_x)))])), hist_x = hist_x, alpha = c(Ridge = 0, `Elastic net` = 0.5, Lasso = 1)[[pen_best$Penalty]])
+parallel::stopCluster(workers)
+dq_sens <- bind_rows(tibble(Handling = "Zero, plus flags (used here)", ap = ap_test[[L]], brier = brier, low = NA, high = NA),
+                     imap_dfr(dq_p, ~ { d <- quantile(boot_ap(test$y, .x, g_test, draws) - boots[[L]], c(0.025, 0.975), names = FALSE); tibble(Handling = .y, ap = ap_f(test$y, .x), brier = mean((.x - test$y)^2), low = d[1], high = d[2]) }))
+# One feature at a time: center and spread. 2017-2023 is 0 and 1 by design, so a shift in 2025 means the data moved
+dq_shift <- map_dfr(X_num, ~ tibble(feature = labels[[.x]], mean = mean(test[[.x]]), sd = sd(test[[.x]]))) %>% arrange(mean)
+# All features together: correlations, ordered so that related features sit next to each other
+dq_cor <- cor(train[X_num]); dq_o <- hclust(as.dist(1 - abs(dq_cor)))$order; dq_cor <- dq_cor[dq_o, dq_o]
+dq_pairs <- which(abs(dq_cor) > 0.9 & upper.tri(dq_cor), arr.ind = TRUE)
 ```
 
 ```{r part-types, include=FALSE}
@@ -508,7 +542,7 @@ av_med <- av %>% group_by(part) %>% summarise(median = median(n), iqr = IQR(n), 
 av_same <- colnames(av_y)[av_pair[, av_pair_p >= 0.05 & colSums(av_pair == match(as.character(av_med$part[1]), colnames(av_y))) > 0]] %>% setdiff(as.character(av_med$part[1]))
 qq_plot <- function(e, color) { e <- as.numeric(scale(e)); p <- if (length(e) > 400) c(ppoints(300), 1 - 1 / length(e)) else ppoints(length(e)); q <- quantile(e, p, names = FALSE); r <- range(qnorm(p))
   plot_ly(x = qnorm(p), y = q, type = "scatter", mode = "markers", marker = list(size = 6, color = color, opacity = 0.8), hovertemplate = "Expected %{x:.2f}, actual %{y:.2f}<extra></extra>") %>%
-    styled("Expected if normal", "Residual (in SDs)", legend = FALSE, shapes = list(list(type = "line", x0 = r[1], x1 = r[2], y0 = r[1], y1 = r[2], line = list(dash = "dash", color = TEXT)))) }
+    styled("Expected if normal (in SDs)", "Residual (in SDs)", legend = FALSE, shapes = list(list(type = "line", x0 = r[1], x1 = r[2], y0 = r[1], y1 = r[2], line = list(dash = "dash", color = TEXT)))) }
 ```
 
 ```{r why-test, include=FALSE}
@@ -777,7 +811,8 @@ tribble(~Source, ~Table, ~`Used for`, ~Real,
 
 * No VINs or owner texts are stored. Complaints run up to `r format(AS_OF, "%B %d, %Y")`.
 * `r comma(n_listed - n_complaints)` duplicate listings removed: one complaint can be listed under several trims of the same car. It stays with the trim that has the most complaints overall. That uses later data, and affects about 2% of complaints.
-* NHTSA's component names are grouped into `r n_parts` types of part. "Unknown or other", child seats and accessories are left out.
+* NHTSA's component names are grouped into `r n_parts` types of part. "Unknown or other", child seats and accessories are left out. `r comma(n_complaints - length(named_n))` complaints (`r pct(1 - length(named_n) / n_complaints)`) name none of the `r n_parts` types, so they only count toward a car's total.
+* Blanks are covered on the *Data Quality* page, under *Exploratory Analysis*.
 
 **Split by time:** learn from 2017-2023 (`r comma(nrow(train))` rows), tune on 2024 (`r comma(nrow(valid))`), test on 2025 (`r comma(nrow(test))`).
 
@@ -833,6 +868,95 @@ Row
 * **We still tested the gold reject rate as a feature.** It `r if (rate_stat > n_log) "passes" else "fails"` the BIC test, but so do `r pct(placebo_pass, 0)` of randomly shuffled versions, and `r pct(rate_p, 0)` do at least as well. It is left out anyway: synthetic rejects cannot know which real cars fail, so any link is chance.
 * Part manufacturers are explored in a plot, not predicted: complaints do not name them.
 
+Data Quality {data-navmenu="Exploratory Analysis"}
+=====================================================================
+
+Row {data-height=420}
+---------------------------------------------------------------------
+
+### Blank values before any filling {data-width=600}
+
+```{r dq-missing}
+plot_ly(dq_miss, y = ~fct_inorder(Field), x = ~absent / nrow(dq_cars), type = "bar", orientation = "h", name = "Car not in vPIC", marker = list(color = GOLD), customdata = ~absent, hovertemplate = "%{y}: %{customdata:,} cars not in vPIC (%{x:.1%})<extra></extra>") %>%
+  add_trace(x = ~blank / nrow(dq_cars), name = "In vPIC, field blank", customdata = ~blank, marker = list(color = RED, pattern = list(shape = "/", fgcolor = CARD, bgcolor = RED, size = 7, solidity = 0.25)), hovertemplate = "%{y}: blank for %{customdata:,} cars in vPIC (%{x:.1%})<extra></extra>") %>%
+  styled("Share of cars with no value", "vPIC field") %>% layout(barmode = "stack", legend = list(y = -0.26), xaxis = list(tickformat = ".0%"))
+```
+
+### What it shows {data-width=400}
+
+<div class="callout">
+
+**Answer.** The complaints have no blanks. The gaps are in vPIC's build details, and how we fill them does not change the model's score.
+
+</div>
+
+* **Engine size** is unknown for `r comma(dq_miss_of("Engine size"))` of `r comma(nrow(dq_cars))` cars. Only `r sum(dq_cars$"Engine size" & dq_cars$electrified)` of those are listed as hybrid or electric, so a blank rarely means "no engine".
+* **Known gap:** `r dq_no_flag` cars have an engine size but no cylinder count. They count as 0 cylinders without a flag of their own.
+
+Row {data-height=430}
+---------------------------------------------------------------------
+
+### Zero, or left blank? {data-width=1000}
+
+```{r dq-rules}
+tribble(~Data, ~Blanks, ~`What we did`, ~`Zero or blank?`, ~Why,
+  "Complaints: car, date, parts, crash, fire", "0", "Nothing to fill", "—", "The download turns an unanswered crash or fire field into No, so blanks there can't be seen.",
+  "Recalls: part", comma(dbGetQuery(con, "SELECT count(*) AS n FROM read_parquet('data/nhtsa_recalls.parquet') WHERE component IS NULL")$n), "Left out", "Blank", "A recall with no part can't be matched to one.",
+  "Report and recall counts", paste0("No reports yet: ", pct(mean(panel$part_all == 0), 0), " of rows"), "0", "Zero", "A true zero: we downloaded every complaint about these cars, so none on file means none were filed.",
+  "Months since the last report", "Same rows", "120 months", "Neither", "0 would mean reported today. 120 stands for a very long time ago.",
+  "Engine size and cylinders, in the model", paste(comma(dq_miss_of("Engine size")), "and", comma(dq_miss_of("Cylinders")), "cars"), "0, plus a flag for engine size", "Zero with a flag", "A model needs a number. The flag lets it learn that this 0 means unknown (Van Ness et al., 2023).",
+  "Engine size and cylinders, in averages", "Same cars", "Left out", "Blank", "Zeros would pull the average down and make it wrong.",
+  "Turbo, hybrid or electric, built in the USA", "Can't be counted", "No", "Zero", "vPIC only says yes. A No here means \"not listed\", not \"confirmed no\".",
+  "Body type", paste(comma(dq_miss_of("Body type")), "cars"), "Own group: Other or not listed", "Blank", "Hidden in the body type chart, kept in the model.") %>%
+  nice_kbl() %>% column_spec(1, bold = TRUE, width = "16em")
+```
+
+Row {data-height=330}
+---------------------------------------------------------------------
+
+### Do cars with blanks behave differently? {data-width=500}
+
+```{r dq-rates}
+dq_rates %>% transmute(Cars, `Number of cars` = N, `Reported in 2025` = pct(actual), `Model predicted` = pct(said), `PR AUC` = f(ap, 3)) %>% nice_kbl(caption = "All car and part pairs, 2025. Compare each PR AUC with the reported share, its no-skill value")
+```
+
+**Yes.** Cars not in vPIC are reported far less often. So blanks carry information, and dropping those cars would make the results describe only the better-known cars.
+
+### Does the filling change the result? {data-width=500}
+
+```{r dq-sensitivity}
+dq_sens %>% transmute(`Blanks filled with` = Handling, `PR AUC` = f(ap, 4), `Brier score` = f(brier, 4), `Change in PR AUC, 95% range` = ifelse(is.na(low), "—", paste(formatC(low, format = "f", digits = 4, flag = "+"), "to", formatC(high, format = "f", digits = 4, flag = "+")))) %>%
+  nice_kbl(caption = "Penalized model refitted each time, scored on 2025. Lower Brier is better")
+```
+
+`r if (all(dq_sens$low[-1] <= 0 & dq_sens$high[-1] >= 0)) "**No.** Every range includes zero." else "**Slightly.** At least one range does not include zero."` Past reports do most of the work.
+
+Row {data-height=720}
+---------------------------------------------------------------------
+
+### One feature at a time: average and spread in 2025 {data-width=500}
+
+```{r dq-univariate}
+plot_ly(dq_shift, x = ~mean, y = ~fct_inorder(feature), type = "scatter", mode = "markers", marker = list(color = GOLD, size = 9), error_x = list(type = "data", array = ~sd, color = GREY, thickness = 1.5, width = 4), customdata = ~sd, hovertemplate = "%{y}: average %{x:.2f}, SD %{customdata:.2f}<extra></extra>") %>%
+  styled("Average ± 1 SD (0 = 2017 to 2023)", "Feature", legend = FALSE, shapes = list(list(type = "line", x0 = 0, x1 = 0, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = TEXT))))
+```
+
+### All features together: correlation {data-width=500}
+
+```{r dq-multivariate}
+plot_ly(x = unname(labels[colnames(dq_cor)]), y = unname(labels[rownames(dq_cor)]), z = dq_cor, type = "heatmap", zmin = -1, zmax = 1, colorscale = list(c(0, CREAM), c(0.5, CARD), c(1, RED)), colorbar = list(title = list(text = "Correlation")), hovertemplate = "%{y}<br>%{x}<br>Correlation %{z:.2f}<extra></extra>") %>%
+  styled("Feature (hover for names)", "Feature", legend = FALSE) %>% layout(xaxis = list(showticklabels = FALSE), yaxis = list(tickfont = list(size = 11)))
+```
+
+Row {data-height=190}
+---------------------------------------------------------------------
+
+### What it shows {data-width=1000}
+
+* **Average and spread:** a dot away from the dashed line means 2025 differs from the training years. The largest shift is `r tolower(dq_shift$feature[which.max(abs(dq_shift$mean))])` (`r f(dq_shift$mean[which.max(abs(dq_shift$mean))])` SDs), because the cars keep getting older.
+* **Correlation:** red features rise together, cream ones move in opposite directions. `r nrow(dq_pairs)` pairs are above 0.9: `r paste(apply(dq_pairs, 1, function(i) paste0(tolower(labels[[rownames(dq_cor)[i[1]]]]), " with ", tolower(labels[[colnames(dq_cor)[i[2]]]]))), collapse = "; ")`. That is expected, as one is built from the other.
+* **What that means:** predictions are fine, but the weight on a single related feature should not be read on its own. The feature tests on *Will a Part Fail?* have the same limit.
+
 Charts {data-navmenu="Exploratory Analysis"}
 =====================================================================
 
@@ -858,7 +982,7 @@ Row {data-height=560}
 
 ```{r eda-parts}
 plot_ly(parts_n, x = ~n, y = ~fct_reorder(part, n), type = "bar", orientation = "h", marker = list(color = GOLD), hovertemplate = "%{y}: %{x:,} reports<extra></extra>") %>%
-  styled("Reports, all years", "", legend = FALSE)
+  styled("Reports, all years", "Type of part", legend = FALSE)
 ```
 
 ### What it shows {data-width=360}
@@ -889,7 +1013,7 @@ Row {data-height=500}
 
 ```{r eda-clusters}
 plot_ly(cl_points, x = ~PC1, y = ~PC2, color = ~Group, colors = GROUPS[seq_along(levels(cl_points$Group))], symbol = ~Group, symbols = SYMBOLS[seq_along(levels(cl_points$Group))], text = ~car, type = "scatter", mode = "markers",
-        marker = list(size = 7, opacity = 0.65), hovertemplate = "%{text}<extra></extra>") %>% styled("← more engine  |  more airbags →", "← more electronics  |  more airbags →") %>% layout(legend = list(y = -0.28), margin = list(b = 70))
+        marker = list(size = 7, opacity = 0.65), hovertemplate = "%{text}<extra></extra>") %>% styled("Component 1: ← more engine  |  more airbags →", "Component 2: ← electronics  |  airbags →") %>% layout(legend = list(y = -0.28), margin = list(b = 70))
 ```
 
 ### What it shows {data-width=360}
@@ -906,8 +1030,8 @@ Row {data-height=580}
 ### Which parts fail, year by year {data-width=640}
 
 ```{r eda-heat}
-plot_ly(x = colnames(heat), y = rownames(heat), z = heat, type = "heatmap", colorscale = list(c(0, "#2E1C15"), c(1, GOLD)), colorbar = list(tickformat = ".0%", title = ""),
-        hovertemplate = "%{y}, %{x}: %{z:.1%} of reports<extra></extra>") %>% styled("Year filed", "", legend = FALSE)
+plot_ly(x = colnames(heat), y = rownames(heat), z = heat, type = "heatmap", colorscale = list(c(0, "#2E1C15"), c(1, GOLD)), colorbar = list(tickformat = ".0%", title = list(text = "Share of<br>that year's<br>reports")),
+        hovertemplate = "%{y}, %{x}: %{z:.1%} of reports<extra></extra>") %>% styled("Year filed", "Type of part", legend = FALSE)
 ```
 
 ### What it shows {data-width=360}
@@ -925,7 +1049,7 @@ Row {data-height=560}
 plot_ly(sup_top, x = ~high_failure_rate, y = ~fct_inorder(name), type = "bar", orientation = "h", marker = list(color = GOLD), customdata = ~receipts,
         error_x = list(type = "data", symmetric = FALSE, array = ~rate_high - high_failure_rate, arrayminus = ~high_failure_rate - rate_low, color = GREY, thickness = 1.5, width = 4),
         hovertemplate = "%{y}: %{x:.1%} of %{customdata} deliveries<extra></extra>") %>%
-  styled("Deliveries with a high reject rate", "", legend = FALSE, shapes = list(list(type = "line", x0 = sup_avg, x1 = sup_avg, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = TEXT)))) %>% layout(xaxis = list(tickformat = ".0%"))
+  styled("Share of deliveries with 5% or more rejected", "Part manufacturer (synthetic)", legend = FALSE, shapes = list(list(type = "line", x0 = sup_avg, x1 = sup_avg, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = TEXT)))) %>% layout(xaxis = list(tickformat = ".0%"))
 ```
 
 ### What it shows {data-width=360}
@@ -942,7 +1066,7 @@ Row {data-height=640}
 ```{r eda-brands}
 plot_ly(brand_d, x = ~rate, y = ~fct_inorder(brand), type = "bar", orientation = "h", marker = list(color = GOLD), customdata = ~cars, hovertemplate = "%{y}: %{x:.0%} (%{customdata} cars)<extra></extra>",
         error_x = list(type = "data", symmetric = FALSE, array = ~high - rate, arrayminus = ~rate - low, color = GREY, thickness = 1.5, width = 4)) %>%
-  styled("Share of car and part pairs reported in 2025", "", legend = FALSE) %>% layout(xaxis = list(tickformat = ".0%"))
+  styled("Share of car and part pairs reported in 2025", "Car brand", legend = FALSE) %>% layout(xaxis = list(tickformat = ".0%"))
 ```
 
 ### What it shows {data-width=360}
@@ -959,7 +1083,7 @@ Row {data-height=560}
 ```{r eda-body}
 body_d %>% filter(part %in% parts_n$part[1:8]) %>% left_join(select(body_cars, body, cars), by = "body") %>% mutate(part = factor(part, parts_n$part[1:8]), body = paste0(body, " (", cars, " cars)")) %>%
   plot_ly(x = ~part, y = ~rate, color = ~body, colors = GROUPS[1:4], type = "bar", hovertemplate = "%{x}: %{y:.0%}<extra>%{fullData.name}</extra>") %>%
-  styled("", "Cars reported in 2025", pct_y = TRUE) %>% textured()
+  styled("Type of part", "Share of cars reported in 2025", pct_y = TRUE) %>% textured()
 ```
 
 ### What it shows {data-width=360}
@@ -984,7 +1108,7 @@ stats_kbl(stats_all)
 * **The average misleads here.** A car has `r f(stat_of("Complaints per car", "Mean"), 0)` complaints on average, but the median car has only `r f(stat_of("Complaints per car", "Median"), 0)`. A few very popular cars pull the average up.
 * **IQR** is the range of the middle half (Q3 − Q1).
 * **Age −1** means a car was reported before its model year began.
-* vPIC lists no engine size for `r comma(sum(is.na(per_vehicle$engine_litres)))` cars, so N is lower.
+* **Blanks are left out, not counted as 0.** No engine size is known for `r comma(sum(is.na(per_vehicle$engine_litres)))` cars, so N is lower there.
 
 Row {data-height=420}
 ---------------------------------------------------------------------
@@ -1052,7 +1176,7 @@ Row {data-height=620}
 
 ```{r anova-box}
 plot_ly(av %>% mutate(part = factor(part, rev(as.character(av_med$part)))), x = ~n + 1, y = ~part, type = "box", text = ~car_model, line = list(color = GOLD, width = 1.5), fillcolor = "rgba(164,80,25,0.55)", marker = list(color = RED, size = 4, opacity = 0.7), boxpoints = "outliers") %>%
-  styled("Reports about one car model (log scale)", "", legend = FALSE) %>% layout(xaxis = list(type = "log", tickvals = c(1, 11, 101, 1001, 5001), ticktext = c("0", "10", "100", "1,000", "5,000")))
+  styled("Reports about one car model (log scale)", "Type of part", legend = FALSE) %>% layout(xaxis = list(type = "log", tickvals = c(1, 11, 101, 1001, 5001), ticktext = c("0", "10", "100", "1,000", "5,000")))
 ```
 
 ### What it shows {data-width=320}
@@ -1082,7 +1206,7 @@ qq_plot(resid(av_1$m), GOLD)
 
 ```{r anova-resid}
 plot_ly(x = fitted(av_1$m), y = resid(av_1$m), text = av_1$g, type = "scatter", mode = "markers", marker = list(size = 6, color = GOLD, opacity = 0.8), hovertemplate = "%{text}: residual %{y:.2f}<extra></extra>") %>%
-  styled("Group average (log scale)", "Residual", legend = FALSE, shapes = list(list(type = "line", x0 = 0, x1 = 1, xref = "paper", y0 = 0, y1 = 0, line = list(dash = "dash", color = TEXT))))
+  styled("Group average (log scale)", "Residual (log scale)", legend = FALSE, shapes = list(list(type = "line", x0 = 0, x1 = 1, xref = "paper", y0 = 0, y1 = 0, line = list(dash = "dash", color = TEXT))))
 ```
 
 Row {data-height=430}
@@ -1223,7 +1347,7 @@ Row {data-height=520}
 ```{r fail-roc-bars}
 tab[2:5, ] %>% mutate(Model = fct_inorder(Model)) %>%
   plot_ly(x = ~Model, y = ~`ROC AUC`, type = "bar", marker = list(color = unname(line_cols[tab$Model[2:5]])), text = ~f(`ROC AUC`, 3), textposition = "outside", textfont = list(color = TEXT), cliponaxis = FALSE, hovertemplate = "%{x}: %{y:.3f}<extra></extra>") %>%
-  styled("", "ROC AUC", legend = FALSE, shapes = list(list(type = "line", x0 = 0, x1 = 1, xref = "paper", y0 = 0.5, y1 = 0.5, line = list(dash = "dash", color = GREY)))) %>% layout(yaxis = list(range = c(0, 1.05)))
+  styled("Model", "ROC AUC", legend = FALSE, shapes = list(list(type = "line", x0 = 0, x1 = 1, xref = "paper", y0 = 0.5, y1 = 0.5, line = list(dash = "dash", color = GREY)))) %>% layout(yaxis = list(range = c(0, 1.05)))
 ```
 
 > Dashed line = no skill (0.5).
@@ -1233,7 +1357,7 @@ tab[2:5, ] %>% mutate(Model = fct_inorder(Model)) %>%
 ```{r fail-roc-parts}
 by_part %>% arrange(`ROC AUC`) %>%
   plot_ly(x = ~`ROC AUC`, y = ~fct_inorder(Part), type = "bar", orientation = "h", marker = list(color = RED), text = ~f(`ROC AUC`), textposition = "outside", textfont = list(color = TEXT), cliponaxis = FALSE, hovertemplate = "%{y}: %{x:.3f}<extra></extra>") %>%
-  styled("ROC AUC", "", legend = FALSE, shapes = list(list(type = "line", x0 = 0.5, x1 = 0.5, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = GREY)))) %>% layout(xaxis = list(range = c(0, 1.05)))
+  styled("ROC AUC", "Type of part", legend = FALSE, shapes = list(list(type = "line", x0 = 0.5, x1 = 0.5, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = GREY)))) %>% layout(xaxis = list(range = c(0, 1.05)))
 ```
 
 > Dashed line = no skill (0.5).
@@ -1299,7 +1423,7 @@ When the penalized model flags a part, the odds that it fails are `r f(diag_lr[[
 
 ```{r fail-drivers}
 plot_ly(drivers, x = ~loss, y = ~fct_inorder(unname(labels[feature])), type = "bar", orientation = "h", marker = list(color = RED), hovertemplate = "%{y}: %{x:.3f}<extra></extra>") %>%
-  styled("PR AUC lost when this feature is shuffled (15 largest)", "", legend = FALSE)
+  styled("PR AUC lost when this feature is shuffled (15 largest)", "Feature", legend = FALSE)
 ```
 
 ### Tuning
@@ -1307,9 +1431,9 @@ plot_ly(drivers, x = ~loss, y = ~fct_inorder(unname(labels[feature])), type = "b
 ```{r fail-tuning}
 subplot(plot_ly(filter(pen_grid, pr_auc > max(pr_auc) - 0.03), x = ~lambda, y = ~pr_auc, color = ~Penalty, colors = c("Elastic net" = RED, Lasso = GOLD, Ridge = CREAM), type = "scatter", mode = "lines+markers", hovertemplate = "Penalty %{x:.5f}: %{y:.4f}<extra>%{fullData.name}</extra>") %>%
           styled("Penalty size (log scale)", "PR AUC on 2024") %>% layout(xaxis = list(type = "log")),
-        plot_ly(rf_grid, x = ~mtry, y = ~pr_auc, type = "scatter", mode = "lines+markers", line = list(color = OLIVE), marker = list(color = OLIVE, size = 8), showlegend = FALSE, hovertemplate = "mtry %{x}: %{y:.4f}<extra></extra>") %>% styled("Forest: mtry"),
-        plot_ly(tree_grid, x = ~trees, y = ~pr_auc, type = "scatter", mode = "lines+markers", line = list(color = OLIVE), marker = list(color = OLIVE, size = 8), showlegend = FALSE, hovertemplate = "%{x} trees: %{y:.4f}<extra></extra>") %>% styled("Forest: number of trees"),
-        titleX = TRUE, titleY = TRUE, margin = 0.05) %>% layout(showlegend = TRUE)
+        plot_ly(rf_grid, x = ~mtry, y = ~pr_auc, type = "scatter", mode = "lines+markers", line = list(color = OLIVE), marker = list(color = OLIVE, size = 8), showlegend = FALSE, hovertemplate = "mtry %{x}: %{y:.4f}<extra></extra>") %>% styled("Forest: mtry", "PR AUC on 2024"),
+        plot_ly(tree_grid, x = ~trees, y = ~pr_auc, type = "scatter", mode = "lines+markers", line = list(color = OLIVE), marker = list(color = OLIVE, size = 8), showlegend = FALSE, hovertemplate = "%{x} trees: %{y:.4f}<extra></extra>") %>% styled("Forest: number of trees", "PR AUC on 2024"),
+        titleX = TRUE, titleY = TRUE, margin = 0.07) %>% layout(showlegend = TRUE)
 ```
 
 > Best penalty on 2024: `r tolower(pen_best$Penalty)`, which uses `r pen_best$used` of `r ncol(px_train)` scaled and combined features. Random forest: best mtry = `r rf_mtry`. BIC removed: `r if (length(dropped)) paste(unname(labels[dropped]), collapse = "; ") else "nothing"`.
@@ -1365,7 +1489,7 @@ bp <- by_part %>% mutate(Part = fct_reorder(Part, Actual))
 plot_ly(bp, y = ~Part) %>% add_segments(x = ~Predicted, xend = ~Actual, yend = ~Part, line = list(color = "#6B4A3A", width = 4), showlegend = FALSE, hoverinfo = "skip") %>%
   add_markers(x = ~Predicted, name = "Predicted", marker = list(color = TEXT, size = 11), hovertemplate = "%{y}: %{x:.0%} predicted<extra></extra>") %>%
   add_markers(x = ~Actual, name = "Actual", marker = list(color = RED, size = 11), hovertemplate = "%{y}: %{x:.0%} actual<extra></extra>") %>%
-  styled("Cars with a report on this part", "") %>% layout(xaxis = list(tickformat = ".0%"))
+  styled("Share of cars with a report on this part", "Type of part") %>% layout(xaxis = list(tickformat = ".0%"))
 ```
 
 ### Watchlist: the most at-risk car for each part {data-width=440}
@@ -1394,7 +1518,7 @@ Row {data-height=720}
 ```{r parts-lookup}
 future %>% group_by(car) %>% slice_max(p, n = 3, with_ties = FALSE) %>% ungroup() %>% arrange(desc(car_12m), car, desc(p)) %>%
   transmute(Car = nice_car(car), Part = as.character(part), `Chance of a report, next 12 months` = round(p, 3), `Reports, last 12 months` = part_12m, `Reports, ever` = part_all, Recalls = recalls) %>%
-  paged_dt(9) %>% formatPercentage("Chance of a report, next 12 months", 1) %>%
+  paged_dt(9, columnDefs = list(list(targets = 2, render = JS("function(d, type) { return type !== 'display' ? d : d > 0.995 ? '&gt; 99%' : (100 * d).toFixed(1) + '%'; }")))) %>%
   formatStyle("Chance of a report, next 12 months", background = styleColorBar(c(0, 1), RUST), backgroundSize = "95% 60%", backgroundRepeat = "no-repeat", backgroundPosition = "center")
 ```
 
@@ -1441,7 +1565,7 @@ why_e %>% mutate(label = fct_rev(factor(paste0(ifelse(part %in% WHY[3:4], "Check
   plot_ly(x = ~effect, y = ~at, color = ~design, colors = c(RED, GOLD), symbol = ~design, symbols = c("circle", "diamond"), type = "scatter", mode = "markers", marker = list(size = 13), text = ~label,
           error_x = ~list(type = "data", symmetric = FALSE, array = high - effect, arrayminus = effect - low, thickness = 2, width = 5),
           customdata = ~paste0(pts(low), " to ", pts(high)), hovertemplate = "%{text}: %{x:+.0%} (95% range %{customdata} points)<extra></extra>") %>%
-  styled("Treated minus control", "", shapes = list(list(type = "line", x0 = 0, x1 = 0, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = GREY)))) %>%
+  styled("Extra chance of an engine report (treated minus control)", "Earlier problem", shapes = list(list(type = "line", x0 = 0, x1 = 0, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = GREY)))) %>%
   layout(xaxis = list(tickformat = "+.0%"), yaxis = list(tickvals = 1:4, ticktext = c(paste0("Check: ", rev(WHY[3:4])), rev(WHY[1:2])), range = c(0.5, 4.5)))
 ```
 
@@ -1482,7 +1606,7 @@ Row {data-height=480}
 ```{r why-balance}
 why_1$balance %>% mutate(Feature = fct_rev(fct_inorder(Feature))) %>% pivot_longer(-Feature, names_to = "when", values_to = "gap") %>% mutate(when = fct_inorder(paste(when, "matching"))) %>%
   plot_ly(x = ~abs(gap), y = ~Feature, color = ~when, colors = c(RED, GOLD), symbol = ~when, symbols = c("x", "circle"), type = "scatter", mode = "markers", marker = list(size = 11), hovertemplate = "%{y}: %{x:.2f} SDs<extra>%{fullData.name}</extra>") %>%
-  styled("Balance gap between treated and control (SDs)", "", shapes = list(list(type = "line", x0 = 0.1, x1 = 0.1, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = TEXT))))
+  styled("Balance gap between treated and control (SDs)", "Matching feature", shapes = list(list(type = "line", x0 = 0.1, x1 = 0.1, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = TEXT))))
 ```
 
 ### How it works {data-width=360}
@@ -1556,7 +1680,7 @@ Row {data-height=560}
 plot_ly(serious, y = ~fct_inorder(part), x = ~fire, type = "bar", orientation = "h", name = "Fire", marker = list(color = RED), customdata = ~reports, hovertemplate = "%{y}: fire in %{x:.1%} of %{customdata:,} complaints<extra></extra>") %>%
   add_trace(x = ~share - fire, name = "Crash, no fire", marker = list(color = GOLD, pattern = list(shape = "/", fgcolor = CARD, bgcolor = GOLD, size = 7, solidity = 0.25)), hovertemplate = "%{y}: crash without fire in %{x:.1%} of %{customdata:,} complaints<extra></extra>") %>%
   add_text(x = ~share, y = ~fct_inorder(part), text = ~pct(share, 1), textposition = "middle right", textfont = list(color = TEXT), marker = NULL, showlegend = FALSE, hoverinfo = "skip", hovertemplate = NULL, inherit = FALSE) %>%
-  styled("Complaints with a crash or fire", "") %>% layout(barmode = "stack", xaxis = list(tickformat = ".0%"))
+  styled("Share of complaints with a crash or fire", "Type of part") %>% layout(barmode = "stack", xaxis = list(tickformat = ".0%"))
 ```
 
 ### What it shows {data-width=360}
@@ -1634,6 +1758,8 @@ Row
 * Delacre, M., Leys, C., Mora, Y. L., & Lakens, D. (2019). Taking parametric assumptions seriously: Arguments for the use of Welch's F-test instead of the classical F-test in one-way ANOVA. *International Review of Social Psychology, 32*(1), 13. <https://doi.org/10.5334/irsp.198>
 * NIST/SEMATECH. *e-Handbook of Statistical Methods*: [ANOVA](https://www.itl.nist.gov/div898/handbook/prc/section4/prc433.htm), [Levene's test](https://www.itl.nist.gov/div898/handbook/eda/section3/eda35a.htm), [Shapiro-Wilk test](https://www.itl.nist.gov/div898/handbook/prc/section2/prc213.htm).
 * Shi, X., Miao, W., & Tchetgen Tchetgen, E. (2020). A selective review of negative control methods in epidemiology. *Current Epidemiology Reports, 7*(4), 190–202. <https://doi.org/10.1007/s40471-020-00243-4>
+* Sisk, R., Sperrin, M., Peek, N., van Smeden, M., & Martin, G. P. (2023). Imputation and missing indicators for handling missing data in the development and deployment of clinical prediction models: A simulation study. *Statistical Methods in Medical Research, 32*(8), 1461–1477. <https://doi.org/10.1177/09622802231165001>
+* Van Ness, M., Bosschieter, T. M., Halpin-Gregorio, R., & Udell, M. (2023). The missing indicator method: From low to high dimensions. *Proceedings of SIGKDD 2023*, 5004–5015. <https://doi.org/10.1145/3580305.3599911>
 * Schwarz, G. (1978). Estimating the dimension of a model. *Annals of Statistics*, 6(2), 461–464. <https://doi.org/10.1214/aos/1176344136>
 * Wilks, S. S. (1938). The large-sample distribution of the likelihood ratio for testing composite hypotheses. *Annals of Mathematical Statistics*, 9(1), 60–62. <https://doi.org/10.1214/aoms/1177732360>
 * Breiman, L. (2001). Random forests. *Machine Learning*, 45, 5–32. <https://doi.org/10.1023/A:1010933404324>

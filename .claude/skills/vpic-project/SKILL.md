@@ -33,6 +33,7 @@ Run from the repo root.
 | Step | Command | Needs MotherDuck |
 |---|---|---|
 | Tests | `python -m pytest tests -q` | No |
+| Dashboard test: runs every panel (about 5 minutes) | `Rscript tests/test_dashboard.R` | No |
 | Load bronze | `python flights/finance_csv_bronze/deploy_flight.py --csv-base-url [raw GitHub URL] --run` | Yes |
 | Copy vPIC from Postgres | `flights/postgres_mirror/run_mirror.ps1`, then `verify_mirror.py` | Yes |
 | Build silver, then gold | `python silver/build_silver.py`, then `python gold/build_gold.py` | Yes |
@@ -57,6 +58,7 @@ DuckDB for R has no MotherDuck extension on Windows, so the dashboard reads parq
 
 - Adding or changing a statistic, test, model or chart: [references/data-science.md](references/data-science.md)
 - Reviewing code or results: [references/review.md](references/review.md)
+- What was asked, decided and corrected so far: [docs/ai-log.md](../../../docs/ai-log.md)
 
 ## Skills used to build this project
 

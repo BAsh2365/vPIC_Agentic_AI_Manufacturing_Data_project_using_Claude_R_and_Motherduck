@@ -30,7 +30,7 @@ The main model's test scores did not change.
 | C7 Versions and CI | Partly: pytest is pinned. No R lock file or CI. |
 | C8 No run instructions | Fixed: they are in the [project skill file](../../.claude/skills/vpic-project/SKILL.md) |
 | C9 Typed-in verdicts | Partly: the ANOVA and treated vs. control verdicts are computed. Some other text is still typed. |
-| C10 No tests for the dashboard | Open |
+| C10 No tests for the dashboard | **Fixed** on December 24, 2026: `tests/test_dashboard.py` and `tests/test_dashboard.R` |
 | T1 Names in HTML, T2 token name, T3 test paths | Fixed |
 | T4 Old name in the plan, I1 license notes | Open |
 
