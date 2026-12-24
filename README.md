@@ -378,6 +378,7 @@ The code and the statistics were each reviewed by a separate Claude agent that s
 * Federal Reserve Bank of Chicago. *From the Assembly Line to Your Driveway: How Vehicles Move Through a Global Logistics Chain*, used for supply chain interpretation <https://www.chicagofed.org/publications/chicago-fed-insights/2026/global-automotive-logistics-chain>
 * Boise State University. *The U.S. Automotive Industry Supply Chain: Challenges and Transformations* <https://www.boisestate.edu/cobe/blog/2025/02/the-u-s-automotive-industry-supply-chain-challenges-and-transformations/>
 * Toyota. *Toyota Production System: A production system based on the philosophy of achieving the complete elimination of waste in pursuit of the most efficient methods* <https://global.toyota/en/company/vision-and-philosophy/production-system/>
+* Excalidraw Diagrams. <https://github.com/excalidraw/excalidraw>
 
 **R packages:** [duckdb](https://CRAN.R-project.org/package=duckdb), [glmnet](https://CRAN.R-project.org/package=glmnet), [ranger](https://CRAN.R-project.org/package=ranger), [pROC](https://CRAN.R-project.org/package=pROC), [cluster](https://CRAN.R-project.org/package=cluster), [plotly](https://CRAN.R-project.org/package=plotly), [flexdashboard](https://CRAN.R-project.org/package=flexdashboard), [tidyverse](https://CRAN.R-project.org/package=tidyverse), [kableExtra](https://CRAN.R-project.org/package=kableExtra), [DT](https://CRAN.R-project.org/package=DT).
 
