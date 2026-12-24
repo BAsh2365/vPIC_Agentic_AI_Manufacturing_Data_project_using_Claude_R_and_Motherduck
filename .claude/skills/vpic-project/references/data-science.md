@@ -61,12 +61,14 @@
 - Show n next to rates, and ranges next to estimates.
 - For skewed counts, show the median and the spread, not only the average.
 - Name both axes on every chart, with the unit or "share of what". Add a title to every color scale.
+- Keep axis names to about 30 characters and put the explanation in the text beside the chart. Use `styled()`, which keeps legends and labels apart at every width.
 - Use words a business reader knows. Keep the technical name next to them when a data scientist needs it, such as "Component 1".
 - Say when the data is synthetic on the chart itself.
 
 ## Checking the dashboard
 
 - `python -m pytest tests/test_dashboard.py -q`: data blanks, broken numbers and axis names. Takes seconds, no R needed.
+- `python -m pytest tests/test_dashboard_spacing.py -q`: opens the page at five widths and fails if any chart text overlaps or is cut off. About a minute. Needs Edge or Chrome, and skips without one.
 - `Rscript tests/test_dashboard.R`: runs every code panel and recalculates the statistics. Run it before each knit that changes code, but not at the same time: both use the same port for parallel work.
 - The knit hides warnings. One is known and harmless: `why-test` warns about a "rank-deficient fit" when a redraw misses a rare brand. Any other warning fails the test.
 

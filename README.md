@@ -281,7 +281,7 @@ Raw counts broke the ANOVA assumptions, so the test uses log counts and one rand
 | **Tools** | The MotherDuck MCP server, so the agent could query the data and check its own work given test framework |
 | **Subagents** | Two independent reviewers: Sonnet 5.6 for the code, Opus 5.6 for the statistics. [Reports and fixes](docs/reviews/README.md) |
 | **Guardrails** | LLM guardrails, security measures, code review |
-| **Code checks** | 109 automated tests, an R script that runs every dashboard panel, row counts for every loaded table, and model scores recomputed in Python |
+| **Code checks** | 114 automated tests, an R script that runs every dashboard panel, row counts for every loaded table, and model scores recomputed in Python |
 | **Honesty rules** | Cite sources, challenge assumptions, never invent data (unless specified for synthetic data), and say when a result could be luck |
 
 What worked for a small data project:
@@ -316,6 +316,7 @@ The code and the statistics were each reviewed by a separate Claude agent that s
 │   └── data/                    Parquet files the dashboard reads
 ├── tests/                       Automated tests and expected row counts
 │   ├── test_dashboard.py        Quick checks of the dashboard's data and charts
+│   ├── test_dashboard_spacing.py       Opens the dashboard at five widths and checks that no text overlaps
 │   └── test_dashboard.R         Runs every dashboard panel and rechecks the statistics
 ├── .claude/skills/vpic-project/ Setup, data science rules and review standards for agents
 ├── docs/

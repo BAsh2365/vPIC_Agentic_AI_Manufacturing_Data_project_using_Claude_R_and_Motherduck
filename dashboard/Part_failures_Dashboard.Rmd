@@ -56,11 +56,13 @@ nice_car <- function(x) str_to_title(x) %>% str_replace_all(c("^Gmc" = "GMC", "^
 pval <- function(p) ifelse(p < 0.001, "< 0.001", formatC(p, format = "f", digits = 3))
 
 # Every chart is an interactive Plotly chart in one shared style
+# Every chart uses this. The legend sits above the plot and invisible ticks keep labels off the bars, so text can't overlap at any width.
+# Keep axis names to about 30 characters, or phones cut them off (tests/test_dashboard_spacing.py checks this)
 styled <- function(p, x = "", y = "", pct_y = FALSE, legend = TRUE, ...) {
   p %>% layout(font = list(family = "Inter, 'Segoe UI', Arial, sans-serif", size = 13, color = TEXT), paper_bgcolor = "rgba(0,0,0,0)",
-               plot_bgcolor = "rgba(0,0,0,0)", margin = list(t = 10, r = 10, b = 40, l = 10), showlegend = legend, legend = list(orientation = "h", y = -0.18),
-               xaxis = list(title = x, gridcolor = GRID, zeroline = FALSE, automargin = TRUE),
-               yaxis = c(list(title = list(text = y, standoff = 12), gridcolor = GRID, zeroline = FALSE, automargin = TRUE), if (pct_y) list(tickformat = ".0%")),
+               plot_bgcolor = "rgba(0,0,0,0)", margin = list(t = 10, r = 10, b = 40, l = 10), showlegend = legend, legend = list(orientation = "h", x = 0, xanchor = "left", y = 1.02, yanchor = "bottom"),
+               xaxis = list(title = list(text = x, standoff = 14), gridcolor = GRID, zeroline = FALSE, automargin = TRUE, ticks = "outside", ticklen = 6, tickcolor = "rgba(0,0,0,0)"),
+               yaxis = c(list(title = list(text = y, standoff = 18), gridcolor = GRID, zeroline = FALSE, automargin = TRUE, ticks = "outside", ticklen = 10, tickcolor = "rgba(0,0,0,0)"), if (pct_y) list(tickformat = ".0%")),
                hoverlabel = list(font = list(family = "Inter, 'Segoe UI', Arial, sans-serif"))) %>%
     layout(...) %>% config(displayModeBar = FALSE, responsive = TRUE)
 }
@@ -879,7 +881,7 @@ Row {data-height=420}
 ```{r dq-missing}
 plot_ly(dq_miss, y = ~fct_inorder(Field), x = ~absent / nrow(dq_cars), type = "bar", orientation = "h", name = "Car not in vPIC", marker = list(color = GOLD), customdata = ~absent, hovertemplate = "%{y}: %{customdata:,} cars not in vPIC (%{x:.1%})<extra></extra>") %>%
   add_trace(x = ~blank / nrow(dq_cars), name = "In vPIC, field blank", customdata = ~blank, marker = list(color = RED, pattern = list(shape = "/", fgcolor = CARD, bgcolor = RED, size = 7, solidity = 0.25)), hovertemplate = "%{y}: blank for %{customdata:,} cars in vPIC (%{x:.1%})<extra></extra>") %>%
-  styled("Share of cars with no value", "vPIC field") %>% layout(barmode = "stack", legend = list(y = -0.26), xaxis = list(tickformat = ".0%"))
+  styled("Share of cars with no value", "vPIC field") %>% layout(barmode = "stack", xaxis = list(tickformat = ".0%"))
 ```
 
 ### What it shows {data-width=400}
@@ -938,14 +940,14 @@ Row {data-height=720}
 
 ```{r dq-univariate}
 plot_ly(dq_shift, x = ~mean, y = ~fct_inorder(feature), type = "scatter", mode = "markers", marker = list(color = GOLD, size = 9), error_x = list(type = "data", array = ~sd, color = GREY, thickness = 1.5, width = 4), customdata = ~sd, hovertemplate = "%{y}: average %{x:.2f}, SD %{customdata:.2f}<extra></extra>") %>%
-  styled("Average ± 1 SD (0 = 2017 to 2023)", "Feature", legend = FALSE, shapes = list(list(type = "line", x0 = 0, x1 = 0, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = TEXT))))
+  styled("Average ± 1 SD", "Feature", legend = FALSE, shapes = list(list(type = "line", x0 = 0, x1 = 0, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = TEXT)))) %>% layout(yaxis = list(tickfont = list(size = 11)))
 ```
 
 ### All features together: correlation {data-width=500}
 
 ```{r dq-multivariate}
 plot_ly(x = unname(labels[colnames(dq_cor)]), y = unname(labels[rownames(dq_cor)]), z = dq_cor, type = "heatmap", zmin = -1, zmax = 1, colorscale = list(c(0, CREAM), c(0.5, CARD), c(1, RED)), colorbar = list(title = list(text = "Correlation")), hovertemplate = "%{y}<br>%{x}<br>Correlation %{z:.2f}<extra></extra>") %>%
-  styled("Feature (hover for names)", "Feature", legend = FALSE) %>% layout(xaxis = list(showticklabels = FALSE), yaxis = list(tickfont = list(size = 11)))
+  styled("Feature", "Feature", legend = FALSE) %>% layout(xaxis = list(showticklabels = FALSE), yaxis = list(tickfont = list(size = 11)))
 ```
 
 Row {data-height=190}
@@ -953,8 +955,8 @@ Row {data-height=190}
 
 ### What it shows {data-width=1000}
 
-* **Average and spread:** a dot away from the dashed line means 2025 differs from the training years. The largest shift is `r tolower(dq_shift$feature[which.max(abs(dq_shift$mean))])` (`r f(dq_shift$mean[which.max(abs(dq_shift$mean))])` SDs), because the cars keep getting older.
-* **Correlation:** red features rise together, cream ones move in opposite directions. `r nrow(dq_pairs)` pairs are above 0.9: `r paste(apply(dq_pairs, 1, function(i) paste0(tolower(labels[[rownames(dq_cor)[i[1]]]]), " with ", tolower(labels[[colnames(dq_cor)[i[2]]]]))), collapse = "; ")`. That is expected, as one is built from the other.
+* **Average and spread:** features are scaled so that 0 is the 2017 to 2023 average (dashed line) and 1 is one SD. A dot away from the dashed line means 2025 differs from the training years. The largest shift is `r tolower(dq_shift$feature[which.max(abs(dq_shift$mean))])` (`r f(dq_shift$mean[which.max(abs(dq_shift$mean))])` SDs), because the cars keep getting older.
+* **Correlation:** both axes list the same features in the same order; hover for names. Red features rise together, cream ones move in opposite directions. `r nrow(dq_pairs)` pairs are above 0.9: `r paste(apply(dq_pairs, 1, function(i) paste0(tolower(labels[[rownames(dq_cor)[i[1]]]]), " with ", tolower(labels[[colnames(dq_cor)[i[2]]]]))), collapse = "; ")`. That is expected, as one is built from the other.
 * **What that means:** predictions are fine, but the weight on a single related feature should not be read on its own. The feature tests on *Will a Part Fail?* have the same limit.
 
 Charts {data-navmenu="Exploratory Analysis"}
@@ -1013,7 +1015,7 @@ Row {data-height=500}
 
 ```{r eda-clusters}
 plot_ly(cl_points, x = ~PC1, y = ~PC2, color = ~Group, colors = GROUPS[seq_along(levels(cl_points$Group))], symbol = ~Group, symbols = SYMBOLS[seq_along(levels(cl_points$Group))], text = ~car, type = "scatter", mode = "markers",
-        marker = list(size = 7, opacity = 0.65), hovertemplate = "%{text}<extra></extra>") %>% styled("Component 1: ← more engine  |  more airbags →", "Component 2: ← electronics  |  airbags →") %>% layout(legend = list(y = -0.28), margin = list(b = 70))
+        marker = list(size = 7, opacity = 0.65), hovertemplate = "%{text}<extra></extra>") %>% styled("Component 1: ← more engine  |  more airbags →", "Component 2: ← electronics  |  airbags →")
 ```
 
 ### What it shows {data-width=360}
@@ -1049,11 +1051,12 @@ Row {data-height=560}
 plot_ly(sup_top, x = ~high_failure_rate, y = ~fct_inorder(name), type = "bar", orientation = "h", marker = list(color = GOLD), customdata = ~receipts,
         error_x = list(type = "data", symmetric = FALSE, array = ~rate_high - high_failure_rate, arrayminus = ~high_failure_rate - rate_low, color = GREY, thickness = 1.5, width = 4),
         hovertemplate = "%{y}: %{x:.1%} of %{customdata} deliveries<extra></extra>") %>%
-  styled("Share of deliveries with 5% or more rejected", "Part manufacturer (synthetic)", legend = FALSE, shapes = list(list(type = "line", x0 = sup_avg, x1 = sup_avg, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = TEXT)))) %>% layout(xaxis = list(tickformat = ".0%"))
+  styled("Deliveries with 5%+ rejected", "Part manufacturer (synthetic)", legend = FALSE, shapes = list(list(type = "line", x0 = sup_avg, x1 = sup_avg, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = TEXT)))) %>% layout(xaxis = list(tickformat = ".0%"))
 ```
 
 ### What it shows {data-width=360}
 
+* A delivery counts when 5% or more of its parts were rejected.
 * The 15 part manufacturers with the highest rates, out of `r comma(nrow(suppliers))`. Thin lines are 95% ranges, and the dashed line is the average (`r pct(sup_avg)`).
 * `r if (sum(suppliers$unusually_high) == 0) "**None is unusually high.** With this many manufacturers, some look bad by chance." else paste(sum(suppliers$unusually_high), "are unusually high after allowing for the number of manufacturers.")`
 * **This data is synthetic** (gold table `failure_rates`), so these are not real companies' results.
@@ -1423,8 +1426,10 @@ When the penalized model flags a part, the odds that it fails are `r f(diag_lr[[
 
 ```{r fail-drivers}
 plot_ly(drivers, x = ~loss, y = ~fct_inorder(unname(labels[feature])), type = "bar", orientation = "h", marker = list(color = RED), hovertemplate = "%{y}: %{x:.3f}<extra></extra>") %>%
-  styled("PR AUC lost when this feature is shuffled (15 largest)", "Feature", legend = FALSE)
+  styled("PR AUC lost when shuffled", "Feature", legend = FALSE)
 ```
+
+> Each feature is shuffled in turn. The more PR AUC is lost, the more the model relies on it. The 15 largest are shown.
 
 ### Tuning
 
@@ -1432,7 +1437,7 @@ plot_ly(drivers, x = ~loss, y = ~fct_inorder(unname(labels[feature])), type = "b
 subplot(plot_ly(filter(pen_grid, pr_auc > max(pr_auc) - 0.03), x = ~lambda, y = ~pr_auc, color = ~Penalty, colors = c("Elastic net" = RED, Lasso = GOLD, Ridge = CREAM), type = "scatter", mode = "lines+markers", hovertemplate = "Penalty %{x:.5f}: %{y:.4f}<extra>%{fullData.name}</extra>") %>%
           styled("Penalty size (log scale)", "PR AUC on 2024") %>% layout(xaxis = list(type = "log")),
         plot_ly(rf_grid, x = ~mtry, y = ~pr_auc, type = "scatter", mode = "lines+markers", line = list(color = OLIVE), marker = list(color = OLIVE, size = 8), showlegend = FALSE, hovertemplate = "mtry %{x}: %{y:.4f}<extra></extra>") %>% styled("Forest: mtry", "PR AUC on 2024"),
-        plot_ly(tree_grid, x = ~trees, y = ~pr_auc, type = "scatter", mode = "lines+markers", line = list(color = OLIVE), marker = list(color = OLIVE, size = 8), showlegend = FALSE, hovertemplate = "%{x} trees: %{y:.4f}<extra></extra>") %>% styled("Forest: number of trees", "PR AUC on 2024"),
+        plot_ly(tree_grid, x = ~trees, y = ~pr_auc, type = "scatter", mode = "lines+markers", line = list(color = OLIVE), marker = list(color = OLIVE, size = 8), showlegend = FALSE, hovertemplate = "%{x} trees: %{y:.4f}<extra></extra>") %>% styled("Forest: trees", "PR AUC on 2024"),
         titleX = TRUE, titleY = TRUE, margin = 0.07) %>% layout(showlegend = TRUE)
 ```
 
@@ -1565,7 +1570,7 @@ why_e %>% mutate(label = fct_rev(factor(paste0(ifelse(part %in% WHY[3:4], "Check
   plot_ly(x = ~effect, y = ~at, color = ~design, colors = c(RED, GOLD), symbol = ~design, symbols = c("circle", "diamond"), type = "scatter", mode = "markers", marker = list(size = 13), text = ~label,
           error_x = ~list(type = "data", symmetric = FALSE, array = high - effect, arrayminus = effect - low, thickness = 2, width = 5),
           customdata = ~paste0(pts(low), " to ", pts(high)), hovertemplate = "%{text}: %{x:+.0%} (95% range %{customdata} points)<extra></extra>") %>%
-  styled("Extra chance of an engine report (treated minus control)", "Earlier problem", shapes = list(list(type = "line", x0 = 0, x1 = 0, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = GREY)))) %>%
+  styled("Treated minus control", "Earlier problem", shapes = list(list(type = "line", x0 = 0, x1 = 0, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = GREY)))) %>%
   layout(xaxis = list(tickformat = "+.0%"), yaxis = list(tickvals = 1:4, ticktext = c(paste0("Check: ", rev(WHY[3:4])), rev(WHY[1:2])), range = c(0.5, 4.5)))
 ```
 
@@ -1606,7 +1611,7 @@ Row {data-height=480}
 ```{r why-balance}
 why_1$balance %>% mutate(Feature = fct_rev(fct_inorder(Feature))) %>% pivot_longer(-Feature, names_to = "when", values_to = "gap") %>% mutate(when = fct_inorder(paste(when, "matching"))) %>%
   plot_ly(x = ~abs(gap), y = ~Feature, color = ~when, colors = c(RED, GOLD), symbol = ~when, symbols = c("x", "circle"), type = "scatter", mode = "markers", marker = list(size = 11), hovertemplate = "%{y}: %{x:.2f} SDs<extra>%{fullData.name}</extra>") %>%
-  styled("Balance gap between treated and control (SDs)", "Matching feature", shapes = list(list(type = "line", x0 = 0.1, x1 = 0.1, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = TEXT))))
+  styled("Balance gap (in SDs)", "Matching feature", shapes = list(list(type = "line", x0 = 0.1, x1 = 0.1, y0 = 0, y1 = 1, yref = "paper", line = list(dash = "dash", color = TEXT))))
 ```
 
 ### How it works {data-width=360}
@@ -1679,7 +1684,7 @@ Row {data-height=560}
 ```{r why-serious-plot}
 plot_ly(serious, y = ~fct_inorder(part), x = ~fire, type = "bar", orientation = "h", name = "Fire", marker = list(color = RED), customdata = ~reports, hovertemplate = "%{y}: fire in %{x:.1%} of %{customdata:,} complaints<extra></extra>") %>%
   add_trace(x = ~share - fire, name = "Crash, no fire", marker = list(color = GOLD, pattern = list(shape = "/", fgcolor = CARD, bgcolor = GOLD, size = 7, solidity = 0.25)), hovertemplate = "%{y}: crash without fire in %{x:.1%} of %{customdata:,} complaints<extra></extra>") %>%
-  add_text(x = ~share, y = ~fct_inorder(part), text = ~pct(share, 1), textposition = "middle right", textfont = list(color = TEXT), marker = NULL, showlegend = FALSE, hoverinfo = "skip", hovertemplate = NULL, inherit = FALSE) %>%
+  add_text(x = ~share, y = ~fct_inorder(part), text = ~paste0("\u2002", pct(share, 1)), textposition = "middle right", textfont = list(color = TEXT), marker = NULL, showlegend = FALSE, hoverinfo = "skip", hovertemplate = NULL, inherit = FALSE) %>%
   styled("Share of complaints with a crash or fire", "Type of part") %>% layout(barmode = "stack", xaxis = list(tickformat = ".0%"))
 ```
 

@@ -150,4 +150,5 @@ Claude wrote this log from the session transcript. Requests are summarized, not 
 | Used a car age one year too low in the forecasts | Statistics review | Fixed |
 | Labeled blank engine sizes "such as electric cars" | Dashboard audit | Only 84 of those 538 cars are listed as hybrid or electric. The label now says "not listed" |
 | Left an axis name off 18 of 30 charts | Dashboard audit | Added, with a test |
+| Checked the chart labels at one window width only | Bhargav, on a wider screen | Legends covered axis names, and labels touched the bars. Fixed for every chart, with a test at five widths |
 | A bug in the deploy script made the first Flight run fail | The failed run | Fixed, with a test |
