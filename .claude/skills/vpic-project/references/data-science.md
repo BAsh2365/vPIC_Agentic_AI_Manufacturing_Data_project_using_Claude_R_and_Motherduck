@@ -2,7 +2,7 @@
 
 ## What a row means
 
-- **Model row:** one type of part on one car (make, model, model year) on one January 1.
+- **Model row:** one part type on one car (make, model, year) each January 1.
 - **Outcome:** at least one owner complaint about that part in the next 12 months. A complaint is not a confirmed defect.
 - **Popularity:** popular cars get more complaints and there are no sales numbers. So don't rank brands by quality, and don't read a link as a cause.
 
@@ -26,9 +26,9 @@
 | The source only ever says yes | No, described as "not listed" | Turbo, hybrid or electric |
 
 - Don't drop rows with blanks without checking them. Cars missing from vPIC are reported far less often than the rest.
-- Test the choice: refit with another way of filling and compare. For the penalized model, PR AUC stays at 0.787 with zeros, medians or no vPIC features at all.
-- **Known gap:** 157 cars have an engine size but no cylinder count. They count as 0 cylinders without a flag of their own. A flag changed PR AUC by less than 0.001, so the model was left as it is.
-- Plot each feature alone (average and spread, by period) and all together (correlations). Two pairs are above 0.9, so don't read the weight of one of them on its own.
+- Test the choice: refit with another way of filling and compare. PR AUC stays at 0.787 with zeros, medians or no vPIC features.
+- **Known gap:** 157 cars have an engine size but no cylinder count. They count as 0 cylinders without a flag of their own. A flag changed PR AUC by less than 0.001, so there is none.
+- Plot each feature alone (average and spread, by period) and all together (correlations). Two pairs exceed 0.9, so don't read either weight alone.
 - A flag suits prediction. Don't carry it over to a cause-and-effect estimate without checking.
 
 ## Metrics
@@ -42,8 +42,8 @@
 
 1. Write H₀ and H₁ first, and say what one row is.
 2. Check the assumptions and show the checks: independence, normal residuals (Shapiro-Wilk, QQ plot), equal variance (Levene).
-3. If a check fails, fix the design or use a test that doesn't need it (Welch, Friedman). Report both.
-4. If a result depends on a random choice, repeat it many times and report how often the answer holds.
+3. If a check fails, fix the design or switch to Welch or Friedman. Report both.
+4. If a result depends on chance, repeat it. Report how often the answer holds.
 5. Correct for many comparisons (Holm).
 6. Give the size of the effect and its range, not only the p-value.
 
@@ -51,7 +51,7 @@
 
 - Name the treatment, control, outcome, time order and unit.
 - Match on propensity scores within 0.2 SDs of the logit. Standardized gaps should end below 0.1.
-- Go through SUTVA, overlap and unmeasured causes one by one, and say which are not met.
+- Check SUTVA, overlap and unmeasured causes. Say which are not met.
 - Always run a negative control: a part that shouldn't matter. If it "matters", the method is still biased.
 
 ## Charts
@@ -61,14 +61,14 @@
 - Show n next to rates, and ranges next to estimates.
 - For skewed counts, show the median and the spread, not only the average.
 - Name both axes on every chart, with the unit or "share of what". Add a title to every color scale.
-- Keep axis names to about 30 characters and put the explanation in the text beside the chart. Use `styled()`, which keeps legends and labels apart at every width.
-- Use words a business reader knows. Keep the technical name next to them when a data scientist needs it, such as "Component 1".
+- Keep axis names under about 30 characters. Explain them beside the chart. Use `styled()`, which keeps legends and labels apart at every width.
+- Use words a business reader knows. Add the technical name where data scientists need it, such as "Component 1".
 - Say when the data is synthetic on the chart itself.
 
 ## Checking the dashboard
 
 - `python -m pytest tests/test_dashboard.py -q`: data blanks, broken numbers and axis names. Takes seconds, no R needed.
-- `python -m pytest tests/test_dashboard_spacing.py -q`: opens the page at five widths and fails if any chart text overlaps or is cut off. About a minute. Needs Edge or Chrome, and skips without one.
+- `python -m pytest tests/test_dashboard_spacing.py -q`: fails if chart text overlaps or is cut off at five widths. About a minute. Needs Edge or Chrome, and skips without one.
 - `Rscript tests/test_dashboard.R`: runs every code panel and recalculates the statistics. Run it before each knit that changes code, but not at the same time: both use the same port for parallel work.
 - The knit hides warnings. One is known and harmless: `why-test` warns about a "rank-deficient fit" when a redraw misses a rare brand. Any other warning fails the test.
 

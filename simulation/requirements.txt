@@ -1,0 +1,4 @@
+salabim==26.0.9
+greenlet
+pillow
+matplotlib

@@ -1,8 +1,28 @@
 # vPIC Agentic ML Project by Bhargav Ashok
 
-Joining large datasets from different sources into one platform, with an AI coding agent, and turning them into a dashboard.
+**This project predicts which car parts owners will report as failing.** It joins large datasets on one platform, using an AI coding agent.
 
-The project copies the US government's vehicle database (vPIC, 11 million rows) and a synthetic ERP purchasing system (727,000 rows) into [MotherDuck](https://motherduck.com/). It cleans them in bronze, silver, and gold layers, then uses R to predict which car parts owners will report as failing and what kind of parts fail (Tuned logistic regression model). [Claude Code](https://code.claude.com/docs) wrote most of the code, working from plans, tests, and rules set by me.
+* **Data:** the US vehicle database (vPIC), NHTSA complaints and synthetic purchasing records.
+* **Pipeline:** bronze, silver and gold layers in [MotherDuck](https://motherduck.com/).
+* **Model:** a tuned logistic regression in R (PR AUC 0.787, no skill 0.240).
+* **Simulation:** a car factory with three supplier tiers.
+* **Agent:** [Claude Code](https://code.claude.com/docs) wrote most of the code. I set the plans, tests and rules.
+
+## Tech stack
+
+| Area | Tools |
+|---|---|
+| **Data platform** | MotherDuck (Flights, Dives, MCP server), DuckDB 1.5.6 (2.0.1 in R), PostgreSQL |
+| **Languages** | Python 3.14, R 4.6.1, SQL, TypeScript, PowerShell |
+| **Python packages** | duckdb, tenacity, pytest |
+| **Simulation** | Salabim 26.0.9, greenlet, Pillow, Matplotlib |
+| **R: data and models** | tidyverse, DBI, duckdb, glmnet, ranger, pROC, cluster |
+| **R: dashboard** | flexdashboard, rmarkdown, knitr, plotly, DT, kableExtra, scales, fishualize |
+| **Dives** | React, `@motherduck/react-sql-query`, Node.js (build step) |
+| **AI agents** | Claude Code with Opus 5.6. Sonnet 5.6 as code reviewer |
+| **Agent skills** | Superpowers, dataviz, [vpic-project](.claude/skills/vpic-project/SKILL.md), [concise-writing](.claude/skills/concise-writing/SKILL.md) |
+| **Testing** | pytest, an R test script, headless Edge or Chrome |
+| **Diagrams and code hosting** | Excalidraw, Mermaid, Git, GitHub |
 
 ## Architecture: phase 1 and phase 2
 
@@ -16,55 +36,61 @@ The project copies the US government's vehicle database (vPIC, 11 million rows) 
 
 | | Phase 1 | Phase 2 |
 |---|---|---|
-| **Pipeline and dashboard** | Built by Claude Code | Same design, with fixes from the reviews |
-| **Code review** | Automated tests and my own review | Subagent 1 (Claude Sonnet 5.6), following CodeRabbit's review standards |
-| **Statistics review** | Checks by the agent that wrote it, and my own review | Subagent 2 (Claude Opus 5.6), following a statistical review protocol |
-| **What it changed** | | Corrected the treated vs. control results and the H₀ conclusion. See [the reviews](docs/reviews/README.md) |
+| **Pipeline and dashboard** | Built by Claude Code | Same design, with review fixes |
+| **Code review** | Automated tests and my review | Claude Sonnet 5.6, using CodeRabbit's published standards |
+| **Statistics review** | The authoring agent and my review | Claude Opus 5.6, using a statistical review protocol |
+| **What it changed** | | Treated vs. control results and the H₀ conclusion ([reviews](docs/reviews/README.md)) |
 
-Each reviewer worked on its own copy of the repo. It got its role and review rules, but no background on the project.
+Both reviewers used separate copies of the repo and got no project background.
 
-> **Two details the diagrams leave out.** The dashboard also uses owner complaints and recalls from NHTSA's public API, which were added later as the outcome to predict. It reads the MotherDuck tables themselves. The Dives are for exploring and checking the data.
+**Missing from the diagrams:**
+
+* NHTSA complaints and recalls feed the dashboard. I added them later.
+* The dashboard reads MotherDuck tables. Dives only explore and check data.
 
 ## What this project practices
 
-| Topic | How it is used here |
+| Topic | Use here |
 |---|---|
-| Agentic data engineering | Claude Code writes, runs and checks the pipeline. The owner sets the goals, makes the decisions and approves pushes |
-| Importing from different sources | A PostgreSQL database, CSV files and a web API, brought together |
-| Modeling an ERP system | Suppliers, purchase orders, receipts, invoices, payments and ledger entries, linked to real vPIC IDs |
-| Medallion architecture | Raw bronze, cleaned silver and ready-to-use gold tables |
-| Learning MotherDuck | Flights (data loads), Dives (data apps), the MCP server and DuckDB SQL |
-| Machine learning in R | Four models compared on a year they never saw, in a flexdashboard |
-| Working safely with an agent | Skills, written context, guardrails and automated tests |
+| Agentic data engineering | Claude Code builds and checks. I decide and approve pushes |
+| Importing from different sources | PostgreSQL, CSV files and a web API |
+| Modeling an ERP system | Suppliers, orders, receipts, invoices, payments and ledger entries |
+| Medallion architecture | Raw bronze, cleaned silver, ready-to-use gold |
+| MotherDuck | Flights, Dives, the MCP server and DuckDB SQL |
+| Machine learning in R | Models compared on a year they never saw |
+| Discrete-event simulation | A car plant and its suppliers |
+| Working safely with an agent | Skills, written context, guardrails and tests |
 
 ## The data
 
 | Source | Real? | Size | How it gets in |
 |---|---|---|---|
 | [NHTSA vPIC](https://vpic.nhtsa.dot.gov/), restored in PostgreSQL | Yes | 97 tables, 10,997,188 rows | MotherDuck's Postgres recipe, run locally |
-| ERP purchasing data | **No, synthetic** | 9 CSV files, 727,086 rows | A MotherDuck Flight that reads the CSVs from this repo |
-| [NHTSA complaints and recalls API](https://api.nhtsa.gov/complaints/complaintsByVehicle?make=honda&model=accord&modelYear=2016) | Yes | 311,592 complaints on 1,950 cars | `dashboard/fetch_nhtsa.py`, saved as parquet files |
+| ERP purchasing data | **No, synthetic** | 9 CSV files, 727,086 rows | A MotherDuck Flight |
+| [NHTSA complaints and recalls API](https://api.nhtsa.gov/complaints/complaintsByVehicle?make=honda&model=accord&modelYear=2016) | Yes | 311,592 complaints on 1,950 cars | `dashboard/fetch_nhtsa.py` |
 
-The synthetic data joins to vPIC through real manufacturer, make, model and country IDs. The generator adds errors on purpose, such as typos, mixed date formats and duplicates, and logs each one. That log is the answer key for testing the cleaning.
+**The synthetic data uses real vPIC IDs and planted errors.** The generator logs each error, which gives the cleaning tests an answer key.
 
 ## Medallion layers
 
-| Layer | What it holds | Check |
+| Layer | Contents | Check |
 |---|---|---|
-| **Bronze** | The CSVs as loaded, with every column kept as text | Row counts must match the expected counts |
-| **Silver** | Fixed types, dates, amounts, names and duplicates, plus a log of every change | Finds all 34,193 errors the generator logged. Those that can't be fixed are flagged or left empty |
-| **Gold** | Receipts, failure rates, a modeling table, a plant budget and supplier options | Tests recompute the results separately |
+| **Bronze** | Raw CSVs, all text | Row counts match |
+| **Silver** | Clean types, dates, amounts, names and duplicates, with a change log | Finds all 34,193 planted errors |
+| **Gold** | Receipts, failure rates, modeling table, plant budget, supplier options | Tests recompute the results separately |
 
-`vpic_mirror` is a separate MotherDuck database with the 97 vPIC tables, unchanged. Silver uses it to check IDs, and the dashboard uses it for engine size, body type and other vehicle details.
+Silver flags or blanks the errors it can't fix. `vpic_mirror` holds the 97 vPIC tables, unchanged.
 
 ## Data model
 
-The model is shown below with additional details, based on [Qlik's guide](https://www.qlik.com/us/data-modeling). The analysis layer is drawn as a star schema, following [Microsoft's guide](https://learn.microsoft.com/en-us/power-bi/guidance/star-schema): a **fact table** holds events and numbers, and **dimension tables** describe who, what, and where.
+**The gold layer follows a star schema.** The design uses guides from [Qlik](https://www.qlik.com/us/data-modeling) and [Microsoft](https://learn.microsoft.com/en-us/power-bi/guidance/star-schema).
 
+* **Fact table:** events and numbers.
+* **Dimension tables:** who, what and where.
 
 ### The star schema (gold)
 
-One row in the fact table is **one goods receipt**: one delivery of one order line.
+One row in the fact table is **one goods receipt**.
 
 ```mermaid
 erDiagram
@@ -118,9 +144,9 @@ erDiagram
     }
 ```
 
-How to read it: `||` means exactly one, `|o` means zero or one, and `o{` means zero or many. So one supplier has many receipts.
+`||` means exactly one, `|o` zero or one, and `o{` zero or many.
 
-**This is the logical view.** In MotherDuck, `gold.receipts` is one wide table: the supplier, plant, make and model names are already joined in. The dimensions come from these tables:
+**This is the logical view.** In MotherDuck, `gold.receipts` is one wide table with names already joined.
 
 | Dimension | Table | Key |
 |---|---|---|
@@ -131,11 +157,12 @@ How to read it: `||` means exactly one, `|o` means zero or one, and `o{` means z
 | Cost center | `silver.cost_centers` | `cost_center_id` |
 | Currency | `gold.fx_rates` | `currency` |
 
-There is no separate date table. Order, requested and received dates are columns in the fact table.
+Dates are columns in the fact table. There is no date table.
 
 ### The tables
 
-PK = primary key, the column that identifies a row. FK = foreign key, a column that points to another table's key.
+* **PK (primary key):** identifies a row.
+* **FK (foreign key):** points to another table's key.
 
 **Gold: ready for analysis (synthetic)**
 
@@ -160,13 +187,13 @@ PK = primary key, the column that identifies a row. FK = foreign key, a column t
 | `goods_receipts` | 111,560 | A delivery | `receipt_id` | `po_line_id` |
 | `invoices` | 30,953 | A supplier's bill | `invoice_id` | `po_number`, `supplier_id` |
 | `payments` | 21,514 | A payment | `payment_id` | `invoice_id`, `supplier_id` |
-| `gl_entries` | 345,751 | A ledger posting | `gl_entry_id` | `cost_center_id`, `manufacturer_id` → `vpic.manufacturer`, `source_id` → a receipt, invoice or payment, depending on `source_type` |
+| `gl_entries` | 345,751 | A ledger posting | `gl_entry_id` | `cost_center_id`, `manufacturer_id` → `vpic.manufacturer`, `source_id` → set by `source_type` |
 
-Silver also has `cleaning_log` (every change made) and `quality_score` (how many known errors were found). Bronze has the same eight tables as raw text, plus the generator's error log.
+Silver also has `cleaning_log` and `quality_score`. Bronze has the same eight tables plus the error log.
 
 **vPIC: vehicle reference data (real)**
 
-These are the tables the project reads, plus `vinschema`, which links two of them. The PK is `id` in each.
+These are the tables the project reads, plus `vinschema`. Each PK is `id`.
 
 | Table | Rows | One row is | FK |
 |---|---|---|---|
@@ -181,7 +208,7 @@ These are the tables the project reads, plus `vinschema`, which links two of the
 | `element` | 161 | The name of a kind of detail | None |
 | `country`, `vehicletype`, `bodystyle`, `fueltype` | 199, 9, 71, 14 | A lookup value | None |
 
-`pattern.attributeid` holds either a value or the ID of a row in another table, depending on the element.
+`pattern.attributeid` holds a value or another table's row ID, depending on the element.
 
 **Dashboard files (parquet)**
 
@@ -193,22 +220,26 @@ These are the tables the project reads, plus `vinschema`, which links two of the
 | `part_reject_rates` | **No** | 3,443 | A make and part category | `make`, `part_category` |
 | `suppliers` | **No** | 800 | A supplier's reject rate | None. The ID was left out, and names repeat |
 
-Complaints, recalls and `vpic_specs` join on `make`, `model` and `model_year`. The complaint file has 311,592 different complaints, because one complaint can be listed under several versions of a car. `receipts.parquet` is a copy of `gold.receipts`.
+* Complaints, recalls and `vpic_specs` join on `make`, `model` and `model_year`.
+* One complaint can cover several cars, so 397,576 rows hold 311,592 complaints.
+* `receipts.parquet` copies `gold.receipts`.
 
 ### How the keys were checked
 
-MotherDuck has no primary or foreign keys declared for these tables, so nothing enforces them. They were checked with queries instead:
+**Queries checked the keys, because MotherDuck doesn't enforce them here.**
 
-- Every PK above is unique, with no missing values.
-- Every link inside silver and gold finds its match, except where the key is empty: 447 invoices have no order number and 3,482 ledger postings have no cost center. Also, 28 cost centers have no plant country.
-- Some bad IDs stay in silver on purpose and are marked as invalid: 276 orders have an unknown manufacturer and 715 order lines have an unknown model. Another 814 orders have no make.
-- Gold repairs these from related tables. Only one receipt still has no model.
+* Every PK is unique, with no blanks.
+* Every filled-in FK inside silver and gold finds its match.
+* Blank keys: 447 invoices, 3,482 ledger postings and 28 cost centers.
+* Silver keeps and flags 276 unknown manufacturers and 715 unknown models.
+* Another 814 orders have no make. Gold repairs these from related tables.
+* Only one gold receipt still has no model.
 
 ## The dashboard
 
-**Question:** will owners report this type of part failing on this car in the next 12 months?
+**Question:** will owners report this part on this car within 12 months?
 
-Results on 31,994 car and part pairs from 2025, which the models never saw:
+**Answer:** yes, reports are predictable. Scores cover 31,994 car and part pairs from 2025, unseen in training.
 
 | Model | PR AUC | ROC AUC | F1 | Kappa |
 |---|---|---|---|---|
@@ -218,84 +249,117 @@ Results on 31,994 car and part pairs from 2025, which the models never saw:
 | Logistic regression, features chosen by BIC | 0.785 | 0.900 | 0.695 | 0.596 |
 | **Penalized logistic regression (main model)** | **0.787** | **0.901** | 0.697 | **0.602** |
 
-The last three models are nearly tied, and the main model's small PR AUC lead over the other two could be luck.
+The top three models nearly tie, so the main model's lead could be luck.
 
-To view it, download the RMD file and HTML dashboard from /dashboard.
+**To view it:** download the Rmd and HTML files from [dashboard](dashboard).
 
-**Keep in mind**
+**Limits:**
 
-- A complaint is not a confirmed defect, and popular cars collect more complaints. This is not a ranking of car quality.
-- The purchasing data is synthetic, so its supplier results say nothing about real companies.
+* A complaint is not a confirmed defect.
+* Popular cars collect more complaints, so this doesn't rank car quality.
+* Supplier results are synthetic and say nothing about real companies.
 
 ## Can we say why a part fails?
 
-> Does a car fail because other parts have already failed, or because one part fails? Do serious failures, such as an engine, count for more than minor ones, such as a windshield wiper? And how does that change the chance of a report?
+**No. Electrical problems are linked to later engine reports, but no cause is proven.**
 
-**Short answer: there is a sign of a link, but not proof of a cause.** The dashboard's "Can We Say Why?" page compares a treated group with an untreated control group, using propensity score matching.
+**Metrics used**
 
-- **Treated:** cars with an electrical report in 2024. **Control:** similar cars with none.
-- **H₀:** an electrical problem makes no difference to the chance of an engine report in 2025. **H₁:** it does.
-- **Result:** an engine report followed for 55% of treated cars and 42% of control cars (McNemar's test, p < 0.001). Over six years the same test also flags parts that should not matter, so this does not let us reject H₀.
-- **Who it covers:** the 307 of 882 treated cars that had a close match.
+* Extra chance of an engine report, in percentage points with 95% ranges.
+* McNemar's test on matched pairs.
+* Two check parts, seats and wipers, which shouldn't affect engines.
 
-| Problem | Extra chance of an engine report, 2024 | 95% range | 2019 to 2024 | 95% range |
-|---|---|---|---|---|
-| Electrical system | +13 points | 6 to 20 | +12 points | 8 to 16 |
-| Fuel system | +15 points | 8 to 21 | +10 points | 6 to 13 |
-| *Check:* seats | +1 point | -7 to 10 | +5 points | 0 to 9 |
-| *Check:* windows and wipers | +7 points | 0 to 15 | +4 points | -1 to 8 |
+**Propensity score**
 
-Seats and wipers should not break an engine, so the check rows should be zero. Taking them off leaves about 8 points for electrical problems in 2024 (95% range 0 to 17, so it could be zero) and 7 points over six years (3 to 12). Many electrical complaints also name the engine. Among cars with no engine report that year, the gap is only 5 points (0 to 10, which could also be zero).
+* Treated cars had an electrical report in 2024. Control cars had none.
+* Matching paired 307 of 882 treated cars with a similar control.
+* **H₀:** electrical problems make no difference to engine reports in 2025.
 
-**A tighter test: exactly one electrical report.** SUTVA needs one version of the treatment, and "one or more reports" mixes many. So the same test also runs with cars that had exactly one electrical report against cars with none.
+**What worked**
 
-| Electrical reports in the year | 2024 | 95% range | 2019 to 2024 | 95% range | 2019 to 2024, minus the checks | 95% range |
-|---|---|---|---|---|---|---|
-| One or more (main test) | +13 points | 6 to 20 | +12 points | 8 to 16 | +7 points | 3 to 12 |
-| Exactly one | +7 points | -1 to 15 | +5 points | 0 to 9 | +1 point | -5 to 6 |
+* Engine reports followed for 55% of treated cars and 42% of controls (p < 0.001).
+* That is +13 points (6 to 20) in 2024.
+* Over 2019 to 2024, the gap was +12 points (8 to 16).
 
-With exactly one report we can't reject H₀ for 2024 (p = 0.14). Over six years the groups still differ (p = 0.02), but almost nothing is left after the checks. Much of the main gap comes from cars with several reports, which could be a real build-up or just popular cars. This test was added after seeing the main result, so it is shown next to it and does not replace it.
+**What didn't**
 
-**Why it is not proof.** Nobody assigns car problems at random. SUTVA also needs every treated car to get the same treatment, and an electrical problem can be many things (a battery, wiring or a sensor). The tighter test fixes the number of reports, not the kind of problem. We have no sales numbers either.
+* The check parts also moved over six years, which signals bias.
+* Subtracting them leaves +8 points (0 to 17) in 2024, which could be zero.
+* Over six years, +7 points (3 to 12) remain.
+* Cars with exactly one report show +7 points (-1 to 15, p = 0.14).
+* SUTVA fails: "electrical problem" covers batteries, wiring and sensors.
+* Weighting serious parts more didn't help (PR AUC 0.778 vs. 0.780).
 
-**Serious vs. minor parts.** Complaints about the engine alone involve a crash or fire 9 times as often as complaints about windows or wipers alone (5.0% vs. 0.6%). Engine cases are mostly fires, while airbag cases are mostly crashes. Counting serious parts for more did not improve the predictions (PR AUC 0.778, against 0.780 when all parts count equally). Complaints only say "engine" or "tires", so details such as melted O-rings or a faulty tire pressure sensor can't be compared.
-
-Sales numbers and repair records would make a fair test possible.
+**Conclusion:** we can't reject H₀. A fair test needs sales numbers and repair records.
 
 ## Do some types of part get more reports?
 
-**Yes.** A one-way ANOVA rejects the idea that all 17 types of part have the same average (F = 6.2, p < 0.001). Electrical system and engine get the most reports, and tires the fewest.
+**Yes. Electrical systems and engines get the most reports, and tires the fewest.**
 
-Raw counts broke the ANOVA assumptions, so the test uses log counts and one randomly chosen part per car model. That version passes the Shapiro-Wilk test (p = 0.163) and Levene's test (p = 0.079). The random choice was repeated 1,000 times: the answer never changed, but both assumption tests passed in only 58% of the draws. Welch's ANOVA and Friedman's test agree with the result. The "Exploratory Analysis" menu has the box plot, the QQ plots and a page of summary statistics.
+* **Test:** one-way ANOVA on log counts for 17 part types (F = 6.2, p < 0.001).
+* **Assumptions:** Shapiro-Wilk (p = 0.163) and Levene (p = 0.079) both pass.
+* **Stability:** 1,000 random draws gave the same answer. Both checks passed in 58%.
+* **Cross-check:** Welch's ANOVA and Friedman's test agree.
+
+## Factory simulation (discrete-event simulation)
+
+**One missing part stops a car plant, and spare stock decides how badly.** [car_factory.py](simulation/car_factory.py) follows each car from raw materials to final test.
+
+![Animation of the simulated plant: three supplier tiers feed body, paint, assembly and final test, and red blocks are cars with a hidden defect](simulation/results/jidoka.gif)
+
+**All results are simulated.** Stage hours come from one blog. Defect, repair and stock numbers are assumptions.
+
+**What it shows**
+
+| Question | Result |
+|---|---|
+| How long does a car take? | 58 working hours, 51 of them work |
+| Does jidoka (stop and fix at once) help quality? | Repair work falls 90%. Faulty cars fall from 14.2 to 1.6 per 1,000 |
+| Does jidoka save time? | No. Each car takes 2.1 hours longer |
+| How long can a line stop last? | Output drops once stops average about 25 minutes |
+| What does a 10-day plastics shutdown cost? | 8.8 days of output, starting about 13 days later |
+| Does spare stock help? | Four days of stock cuts that loss to 0.3 days |
+
+**How it affects the business**
+
+![Questions that manufacturers, sellers and mechanics could ask of this data, with an example decision process for a manufacturer](docs/application-diagram.webp)
+
+| Area | Decision it informs | Still needed |
+|---|---|---|
+| **Manufacturer** | How much spare stock to hold, and when to stop the line | Supplier prices and real plant data |
+| **Seller or consumer** | Which cars have parts that owners often report | Sales data |
+| **Dealership or mechanic** | Which repairs to expect, led by electrical and engine | Repair times and prices |
+
+The manufacturer row uses the simulation. The other two use the dashboard.
+
+**Conclusion:** jidoka buys quality, not speed. Spare stock protects output, but Just-in-Time keeps it low. Test both against budget before changing a real plant.
+
+**To run it:** double-click [Run_Car_Factory.bat](simulation/Run_Car_Factory.bat). The [report](simulation/results/report.html) lists every assumption.
 
 ## Dashboard screenshot
 
 ![Overview page with the main results and key findings](docs/screenshots/overview.png)
 
-## Video presentation and application diagram
-
-![Questions that manufacturers, sellers and mechanics could ask of this data, with an example decision process for a manufacturer](docs/application-diagram.webp)
-
 ## How Claude Code was used
 
 | Practice | In this project |
 |---|---|
-| **Skills** | [Superpowers](https://github.com/obra/superpowers) for carrying out plans step by step and writing tests first, and a data visualization skill for the types of charts wanted |
-| **Context** | A [written plan](docs/superpowers/plans/2026-12-22-motherduck-bronze-ingest.md) with the goal, decisions, limits, and expected row counts |
-| **Tools** | The MotherDuck MCP server, so the agent could query the data and check its own work given test framework |
-| **Subagents** | Two independent reviewers: Sonnet 5.6 for the code, Opus 5.6 for the statistics. [Reports and fixes](docs/reviews/README.md) |
+| **Skills** | [Superpowers](https://github.com/obra/superpowers) for plans and tests, dataviz for charts, concise-writing for text |
+| **Context** | A [written plan](docs/superpowers/plans/2026-12-22-motherduck-bronze-ingest.md) with goals, limits and expected row counts |
+| **Tools** | The MotherDuck MCP server, for queries and checks |
+| **Subagents** | Two independent reviewers ([reports and fixes](docs/reviews/README.md)) |
 | **Guardrails** | LLM guardrails, security measures, code review |
-| **Code checks** | 114 automated tests, an R script that runs every dashboard panel, row counts for every loaded table, and model scores recomputed in Python |
-| **Honesty rules** | Cite sources, challenge assumptions, never invent data (unless specified for synthetic data), and say when a result could be luck |
+| **Code checks** | 147 automated tests, plus an R script that runs every dashboard panel |
+| **Honesty rules** | Cite sources, challenge assumptions, never invent data, flag luck |
 
-What worked for a small data project:
+**What worked for a small data project:**
 
-1. Write the plan and the expected results before any code.
-2. Give the agent a way to check itself, such as row counts, tests or an answer key.
-3. Build one layer at a time, and review it before starting the next.
-4. Question good results. Rejected deliveries in the synthetic data turned out to be random and not very accurate (PR AUC under 0.1, yikes), so the project switched to predicting real complaints.
+1. Write the plan and expected results before any code.
+2. Give the agent a way to check itself.
+3. Build and review one layer at a time.
+4. Question good results. Synthetic rejects proved random (PR AUC under 0.1), so I switched to real complaints.
 
-The code and the statistics were each reviewed by a separate Claude agent that started with no background. Their reports, and what was done about each finding, are in [docs/reviews](docs/reviews/README.md).
+The [AI log](docs/ai-log.md) records each request, result and mistake.
 
 ## Project structure
 
@@ -318,16 +382,29 @@ The code and the statistics were each reviewed by a separate Claude agent that s
 │   ├── export_motherduck.py     Copies MotherDuck tables for R
 │   ├── sql/                     The queries it runs
 │   └── data/                    Parquet files the dashboard reads
+├── simulation/
+│   ├── Run_Car_Factory.bat      Double-click to run
+│   ├── car_factory.py           The model and live animation
+│   ├── analysis.py              Experiments and report
+│   ├── requirements.txt         Packages it needs
+│   └── results/                 Report, clips and every run
 ├── tests/                       Automated tests and expected row counts
-│   ├── test_dashboard.py        Quick checks of the dashboard's data and charts
-│   ├── test_dashboard_spacing.py       Opens the dashboard at five widths and checks that no text overlaps
-│   └── test_dashboard.R         Runs every dashboard panel and rechecks the statistics
-├── .claude/skills/vpic-project/ Setup, data science rules and review standards for agents
+│   ├── test_dashboard.py        Dashboard data and charts
+│   ├── test_dashboard_spacing.py       Chart text at five widths
+│   ├── test_dashboard.R         Every dashboard panel and statistic
+│   ├── test_simulation.py       The factory model
+│   ├── test_scripts.py          Downloads, exports and Dive builds
+│   ├── test_docs.py             Writing rules, links and test count
+│   └── test_*.py                Bronze, silver, gold and the vPIC mirror
+├── .claude/skills/
+│   ├── vpic-project/            Setup, data science rules and review standards
+│   └── concise-writing/         Writing rules for this repo
 ├── docs/
 │   ├── ai-log.md                What was asked, done and corrected with the AI
-│   ├── reviews/                 Code and statistics reviews, and the status of each finding
+│   ├── reviews/                 Code and statistics reviews, with each finding's status
 │   ├── superpowers/plans/       The written plan for the bronze layer
 │   ├── screenshots/             Dashboard screenshot
+│   ├── application-diagram.webp        Who could use the results
 │   └── architecture-phase-*.webp       Architecture diagrams for phases 1 and 2
 └── requirements-dev.txt         Python packages for the tests
 ```
@@ -368,6 +445,14 @@ The code and the statistics were each reviewed by a separate Claude agent that s
 * Saito, T., & Rehmsmeier, M. (2015). The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets. *PLOS ONE*. <https://doi.org/10.1371/journal.pone.0118432>
 * DeLong, E. R., DeLong, D. M., & Clarke-Pearson, D. L. (1988). Comparing the areas under two or more correlated ROC curves. *Biometrics*, 44(3), 837–845. <https://doi.org/10.2307/2531595>
 
+### Simulation
+
+* Salabim. *Discrete event simulation in Python*. <https://www.salabim.org/>
+* SimPy. *Documentation*, compared with Salabim. <https://simpy.readthedocs.io/en/latest/>
+* Igorweb. (2025). *How Long Does It Take to Manufacture a Car?* A blog with no references, used for stage hours. <https://igorweb.org/home/how-long-does-it-take-to-manufacture-a-car/>
+* US EPA. *Lean Thinking and Methods - 5S*. <https://www.epa.gov/sustainability/lean-thinking-and-methods-5s>
+* Toyota and Boise State University, listed under Other.
+
 ### Used by the review subagents
 
 **Code review (Sonnet 5.6)**
@@ -398,7 +483,12 @@ The code and the statistics were each reviewed by a separate Claude agent that s
 
 ### AI assistance
 
-* Anthropic. *Claude Code* (agentic coding tool), with Claude Opus 5.6. Used for the Motherduck pipeline (via agent recipe documentation found here: [motherduck cookbook](https://github.com/motherduckdb/motherduck-cookbook) and here: [Motherduck agent skills](https://github.com/motherduckdb/agent-skills)), tests, SQL in Motherduck, Motherduck Dashboard Dives, R dashboard reference refactor (different/seperate project I had made with flexdashbaord in R), general ML modelling feedback (types of models, considered anomaly detection with isolation forests, but did not pan out well, even wth directed feature engineering suggestions and metrics) and this README, directed and reviewed by me (Bhargav Ashok). Commits made with it carry a `Co-Authored-By: Claude` line. <https://code.claude.com/docs>
+* Anthropic. *Claude Code*, with Claude Opus 5.6. Directed and reviewed by me (Bhargav Ashok). <https://code.claude.com/docs>
+  * **Pipeline:** followed the [MotherDuck cookbook](https://github.com/motherduckdb/motherduck-cookbook) and [agent skills](https://github.com/motherduckdb/agent-skills).
+  * **Code:** tests, SQL, Dives, the simulation and this README.
+  * **Dashboard:** refactored from a separate R flexdashboard I had made.
+  * **Modeling:** general feedback. Isolation forests did not pan out, even with directed feature engineering.
+  * **Commits:** carry a `Co-Authored-By: Claude` line.
 * Anthropic. *Claude Sonnet 5.6*, as a review subagent. It reviewed the code using CodeRabbit's published standards. The CodeRabbit tool itself was not run. [Report](docs/reviews/code_review.md)
 * Anthropic. *Claude Opus 5.6*, as a second review subagent. It reviewed the dashboard and statistics. [Report](docs/reviews/statistical_review.md)
 * Anthropic. *Claude Opus 5.5*. Used with a Python script to create the synthetic purchasing data.

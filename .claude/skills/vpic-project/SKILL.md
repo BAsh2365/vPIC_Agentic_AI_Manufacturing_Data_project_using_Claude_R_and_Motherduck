@@ -7,8 +7,9 @@ metadata:
 
 # vPIC part failure project
 
-Predicts which types of car part owners will report as failing in the next 12 months, and explores why.
-This is a learning project, not production code. Read `README.md` first for the full story.
+**Predicts which car parts owners will report as failing within 12 months.** It also explores why.
+
+This is a learning project, not production code. Read `README.md` first.
 
 ## The data
 
@@ -18,12 +19,16 @@ This is a learning project, not production code. Read `README.md` first for the 
 | vPIC vehicle specifications | Yes | `vpic_mirror` in MotherDuck, copied to `dashboard/data/vpic_specs.parquet` |
 | ERP purchasing | **No, synthetic** | `data/finance_csv/`, then bronze, silver and gold in MotherDuck |
 
-Never present the synthetic data as real, and never add made-up rows to the real data.
+Never present synthetic data as real. Never add made-up rows to real data.
+
+The factory simulation in `simulation/` is also not real. Label its results "simulated".
 
 ## Setup
 
 - Python 3.10+: `pip install -r requirements-dev.txt`
-- R 4.6 with the packages loaded in the Rmd's `setup` chunk, plus pandoc (it comes with RStudio)
+- Simulation only: `pip install -r simulation/requirements.txt`
+- R 4.6 with the packages in the Rmd's `setup` chunk
+- Pandoc, which comes with RStudio
 - `MOTHERDUCK_TOKEN` as an environment variable, only for steps that touch MotherDuck
 
 ## Commands
@@ -34,6 +39,7 @@ Run from the repo root.
 |---|---|---|
 | Tests | `python -m pytest tests -q` | No |
 | Dashboard test: runs every panel (about 5 minutes) | `Rscript tests/test_dashboard.R` | No |
+| Rerun the factory simulation (about 3 minutes) | `python simulation/car_factory.py analyse` | No |
 | Load bronze | `python flights/finance_csv_bronze/deploy_flight.py --csv-base-url [raw GitHub URL] --run` | Yes |
 | Copy vPIC from Postgres | `flights/postgres_mirror/run_mirror.ps1`, then `verify_mirror.py` | Yes |
 | Build silver, then gold | `python silver/build_silver.py`, then `python gold/build_gold.py` | Yes |
@@ -41,18 +47,20 @@ Run from the repo root.
 | Refresh complaints | `python dashboard/fetch_nhtsa.py` | No |
 | Knit the dashboard | `rmarkdown::render("dashboard/Part_failures_Dashboard.Rmd")` in R (a few minutes) | No |
 
-DuckDB for R has no MotherDuck extension on Windows, so the dashboard reads parquet copies there.
+On Windows, DuckDB for R has no MotherDuck extension. The dashboard reads parquet copies there.
 
 ## Rules
 
 1. **Secrets** live only in environment variables. Never write, print or commit a token or password.
-   The SQL that creates the read-only Postgres role is kept only on the owner's computer. Never commit it, and don't use `git add -A`.
+   Only the owner's computer holds the SQL for the read-only Postgres role.
+   Never commit it, and don't use `git add -A`.
 2. **Ask the owner before pushing**, and run `git fetch` first: the owner also edits on GitHub.
 3. Bronze keeps values exactly as loaded. Silver cleans and logs every change. Gold is for analysis.
 4. Loads replace tables, so running one twice gives the same result.
-5. Edit the Rmd, never the HTML. After a knit, check that the model scores changed only if you meant them to.
-6. When a result changes, update the dashboard text, the README and the numbers in both.
-7. Keep the text short and plain. Give each number its unit, its time frame and its uncertainty.
+5. Edit the Rmd, never the HTML. After a knit, check for unplanned changes in the model scores.
+6. When a result changes, update it in the dashboard and the README.
+7. Follow the [concise-writing](../concise-writing/SKILL.md) skill for all text.
+8. Give each number its unit, time frame and uncertainty.
 
 ## Which reference to read
 
@@ -68,5 +76,6 @@ DuckDB for R has no MotherDuck extension on Windows, so the dashboard reads parq
 | superpowers `test-driven-development` | Writing the loader, silver and gold tests before the code |
 | `dataviz` (built into Claude Code) | Choosing chart types and accessible colors |
 | `vpic-project` (this file) | Setup, rules and review standards |
+| [concise-writing](../concise-writing/SKILL.md) | Every README, doc and report |
 
 The MotherDuck MCP server was also used to run queries and check results. It is a tool, not a skill.

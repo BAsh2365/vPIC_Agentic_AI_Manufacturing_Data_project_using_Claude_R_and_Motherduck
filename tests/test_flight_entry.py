@@ -66,7 +66,8 @@ def test_built_source_runs_without_the_loader_module(tmp_path):
     """A Flight has only the one file, so the built source must load on its own."""
     (tmp_path / "main.py").write_text(build_source(), encoding="utf-8")
     code = "import main; print(len(main.FINANCE_TABLES), main.run.__name__, main.load_bronze.__name__)"
-    out = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True)
+    out = subprocess.run([sys.executable, "-c", code], cwd=tmp_path,
+                         stdin=subprocess.DEVNULL, capture_output=True, text=True)
     assert out.stdout.split() == ["9", "run", "load_bronze"], out.stderr
 
 
