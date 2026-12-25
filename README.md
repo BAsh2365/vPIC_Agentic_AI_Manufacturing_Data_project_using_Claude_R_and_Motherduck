@@ -14,7 +14,7 @@ It works in five steps:
 
 **Why both?** The simulation runs on numbers we set. The machine learning (ML) model gives chances learned from real reports. Comparing them shows what each can tell a business.
 
-[Claude Code](https://code.claude.com/docs) wrote most of the code. I set the plans, tests, frameworks and rules. I also verify the code by understanding each script, snd use old proven ML scripts I've created in order to verify if the code is correctly adapted or not.
+[Claude Code](https://code.claude.com/docs) wrote most of the code. I set the plans, tests, frameworks and rules. I also verify the code by understanding each script. I also use old proven ML scripts (created/verified manually from me) to verify if the code is correctly adpated for this project. SQL Queries are also verified and checked with the data model/star schema.
 
 ## Abstract
 
