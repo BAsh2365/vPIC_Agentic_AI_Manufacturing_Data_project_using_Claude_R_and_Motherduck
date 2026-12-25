@@ -183,6 +183,18 @@ A fixed plan hides delays. Chance adds about 7 hours to the average car.
 
 ## Factory simulation (DES)
 
+According to Teamassurance.com, the 4 steps of Jidoka are: 
+
+- Detect the abnormality. A sensor, a gauge, a visual check or an operator's judgement.
+- Stop. The machine or the line halts, or the operator pulls the andon cord.
+- Fix or correct the immediate condition. The team leader responds and the problem is contained.
+- Investigate the root cause and install a countermeasure, so the abnormality does not recur.
+
+According to Wikipedia, 5S is: is a workplace organization method that uses a list of five Japanese words: seiri (整理), seiton (整頓), seisō (清掃), seiketsu (清潔), and shitsuke (躾). These terms are often translated as 'sort', 'set in order', 'shine', 'standardize', and 'sustain'.[1] The list describes how to organize a work space for efficiency and effectiveness by identifying and sorting the items used, maintaining the area and items, and sustaining the new organizational system.
+
+The goal of the simulation is to see if these methodologies help a production line: Reduce Time to product shipment (EOLT), Improve car defects/prevent large defects, see if both can work in tandem effectively, or if one is better than the other when strictly enforced.
+
+
 <img width="846" height="650" alt="image" src="https://github.com/user-attachments/assets/84849c03-2f63-4292-8eeb-c436874fe484" />
 <img width="845" height="565" alt="image" src="https://github.com/user-attachments/assets/5ac652de-036d-46fd-bf3e-8e8a9abda677" />
 <img width="1234" height="611" alt="image" src="https://github.com/user-attachments/assets/4d2c4f59-a8b1-4a25-9de6-7f8a91f58999" />
