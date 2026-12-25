@@ -272,6 +272,10 @@ Raw counts broke the ANOVA assumptions, so the test uses log counts and one rand
 
 ![Overview page with the main results and key findings](docs/screenshots/overview.png)
 
+## Video presentation and application diagram
+
+![Questions that manufacturers, sellers and mechanics could ask of this data, with an example decision process for a manufacturer](docs/application-diagram.webp)
+
 ## How Claude Code was used
 
 | Practice | In this project |
