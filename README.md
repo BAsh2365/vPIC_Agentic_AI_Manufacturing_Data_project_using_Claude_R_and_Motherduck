@@ -62,7 +62,7 @@ It works in five steps:
 | **AI agents** | Claude Code with Opus 5.6. Sonnet 5.6 as code reviewer |
 | **Agent skills** | Superpowers, dataviz, [vpic-project](.claude/skills/vpic-project/SKILL.md), [concise-writing](.claude/skills/concise-writing/SKILL.md) |
 | **Testing** | pytest, an R test script, headless Edge or Chrome |
-| **Diagrams and code hosting** | Excalidraw, Mermaid, Git, GitHub |
+| **Diagrams and code hosting** | Excalidraw, GitHub |
 
 ## Results: the dashboard
 
