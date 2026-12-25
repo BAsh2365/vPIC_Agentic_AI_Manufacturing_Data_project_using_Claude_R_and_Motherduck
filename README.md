@@ -53,7 +53,7 @@ It works in five steps:
 | Area | Tools |
 |---|---|
 | **Data platform** | MotherDuck (Flights, Dives, MCP server), DuckDB 1.5.6 (2.0.1 in R), PostgreSQL |
-| **Languages** | Python 3.14, R 4.6.1, SQL, TypeScript, PowerShell |
+| **Languages** | Python 3.14, R 4.6.1, SQL, TypeScript (testing HTML) |
 | **Python packages** | duckdb, tenacity, pytest |
 | **Simulation** | Salabim 26.0.9, greenlet, Pillow, Matplotlib |
 | **R: data and models** | tidyverse, DBI, duckdb, glmnet, ranger, pROC, cluster |
