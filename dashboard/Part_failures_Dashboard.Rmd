@@ -704,7 +704,7 @@ rate_p <- mean(placebo >= rate_stat); placebo_pass <- mean(placebo > n_log); rm(
 Overview
 =====================================================================
 
-Row {data-height=300}
+Row {data-height=85}
 ---------------------------------------------------------------------
 
 ### {.no-title}
@@ -754,7 +754,68 @@ htmltools::tags$style(htmltools::HTML(paste0(":root { --brown: ", BROWN, "; --ru
 
 ```{r overview-tiles}
 htmltools::div(class = "hero", htmltools::tags$h2("Which car parts will fail next?"),
-  htmltools::p("Using real owner complaints to the US safety agency NHTSA and vehicle records from vPIC, we predict whether a part (say, the brakes on a 2018 Ford F-150) will be reported as failing in the next 12 months."))
+  htmltools::p("Example: will owners report the brakes on a 2018 Ford F-150 in the next 12 months?"))
+```
+
+Row {data-height=370}
+---------------------------------------------------------------------
+
+### 1. Introduction {data-width=500}
+
+**Car owners report part failures to NHTSA, the US road safety agency.** This dashboard asks which parts they will report next.
+
+It works in five steps:
+
+1. **Collect** real complaints and recalls from NHTSA, and build details from its vPIC database.
+2. **Clean** the data and count what is missing.
+3. **Predict** next year's reports, and test on a year the models never saw.
+4. **Explain** which parts are reported most, and whether one problem leads to another.
+5. **Apply** it: compare the model with a simulated car plant, and list what teams could do.
+
+### 2. Abstract {data-width=500}
+
+* **Data:** `r comma(n_complaints)` complaints on `r comma(n_distinct(panel$car))` cars, for `r n_parts` types of part.
+* **Method:** a penalized logistic regression, compared with three other models.
+* **Prediction works:** PR AUC is `r f(T_log$"PR AUC")`, against `r f(base_rate)` for no skill.
+* **Parts differ:** `r tolower(av_med$part[1])` and `r tolower(av_med$part[2])` get the most reports per car model.
+* **Cause is unproven:** electrical problems are linked to later engine reports, but we can't say they cause them.
+* **Two views of risk:** the model gives chances learned from real reports. The simulated plant runs on numbers we set.
+
+**A report is not a proven defect.** Owners write these complaints, and popular cars collect more of them.
+
+Row {data-height=590}
+---------------------------------------------------------------------
+
+### 3. Terminology {data-width=1000}
+
+```{r overview-terms}
+tribble(~Term, ~Meaning,
+  "NHTSA", "The US road safety agency. Owners file complaints there.",
+  "vPIC", "NHTSA's database of how each vehicle was built.",
+  "Car", "One make, model and model year, such as Honda Accord 2016.",
+  "Part", paste0("One of ", n_parts, " types, such as brakes or steering."),
+  "Failure", "At least one owner complaint names the part within 12 months.",
+  "No skill", "The score a random guess would get.",
+  "PR AUC", "How well a model ranks real failures first. Higher is better.",
+  "ROC AUC", "Chance of ranking a failure above a non-failure. A guess gets 0.5.",
+  "Penalized logistic regression", "The main model. It weighs each clue and shrinks the weak ones.",
+  "Z score, BIC, random forest", "The models it is compared with.",
+  "ANOVA", "A test of whether group averages differ.",
+  "Propensity score", "A car's chance of having a problem. It pairs similar cars.",
+  "Probabilistic", "The answer is a chance or a range, as in the prediction model.",
+  "Deterministic", "The same settings always give the same answer, as in a fixed production plan.",
+  "Discrete-event simulation", "A program that follows each car and part through a plant, event by event.",
+  "Jidoka", "Stop the line and fix a defect the moment someone spots it.",
+  "5S", "Keep the workplace in order: sort, set in order, shine, standardize, sustain."
+) %>% nice_kbl(caption = "The Metrics Guide page has the full list, with formulas.") %>% column_spec(1, bold = TRUE, width = "16em")
+```
+
+Row {data-height=165}
+---------------------------------------------------------------------
+
+### 4. Results
+
+```{r overview-results}
 kpi_tiles(
   tile("PR AUC", f(T_log$`PR AUC`), paste("No skill:", f(base_rate)), "accent"),
   tile("ROC AUC", f(T_log$`ROC AUC`), "No skill: 0.50", "accent"),
@@ -773,8 +834,6 @@ Row
 * **`r by_part$Part[1]`, `r by_part$Part[2]` and `r by_part$Part[3]`** are the types of part most often reported.
 * **Good models end up close together.** Penalized logistic `r f(T_log$"PR AUC", 3)`, logistic with BIC `r f(T_bic$"PR AUC", 3)`, random forest `r f(T_rf$"PR AUC", 3)`. `r if (all(sig$"Significant?"[3:4] == "No")) "Those gaps could be luck." else "See the Results page for which gaps are real."`
 
-**A report is not a proven defect.** Owners write these complaints, and popular cars collect more of them.
-
 ### At a glance: the model {data-width=440}
 
 ```{r overview-question}
@@ -788,6 +847,39 @@ tribble(~Item, ~Answer,
   "Tested on", paste0(comma(nrow(test)), " car-part pairs in 2025")
 ) %>% nice_kbl() %>% column_spec(1, bold = TRUE, width = "8em")
 ```
+
+Research Question
+=====================================================================
+
+Row
+---------------------------------------------------------------------
+
+### Our question
+
+```{r question-table}
+tribble(~Question, ~Features, ~Predicting, ~Baselines,
+  "Can we predict which car parts will fail, and which types of part fail most?",
+  "Past reports on the part and the car, months since the last report, car age, recalls, reports on the same part in related cars, and how the car was built (vPIC)",
+  "Yes/no: at least one owner reports this part on this car in the next 12 months", "1: Z score of last year's reports · 2: random forest") %>%
+  nice_kbl() %>% column_spec(1, bold = TRUE, width = "18em")
+```
+
+Row
+---------------------------------------------------------------------
+
+### What the words mean {data-width=500}
+
+* **Car** = one make, model and model year, such as Honda Accord 2016. Not one single vehicle.
+* **Part** = one of `r n_parts` types, such as brakes or steering.
+* **Failure** = at least one owner complaint names that part. NHTSA has not checked each one.
+
+### Why not predict rejected deliveries? {data-width=500}
+
+* Our gold tables record rejected deliveries. That data is synthetic, and its rejects are drawn at random.
+* **No model can score well on it.** Even when given the true failure rate for every order size, the best possible PR AUC is `r f(oracle$best)`, against `r f(oracle$base)` for no skill.
+* So the target comes from real complaints.
+* **We still tested the gold reject rate as a feature.** It `r if (rate_stat > n_log) "passes" else "fails"` the BIC test, but so do `r pct(placebo_pass, 0)` of randomly shuffled versions, and `r pct(rate_p, 0)` do at least as well. It is left out anyway: synthetic rejects cannot know which real cars fail, so any link is chance.
+* Part manufacturers are explored in a plot, not predicted: complaints do not name them.
 
 Data
 =====================================================================
@@ -836,39 +928,6 @@ set.seed(SEED)
 test %>% slice_sample(n = 300) %>% arrange(car, part) %>%
   transmute(Car = car, Part = as.character(part), Age = age_years, `Reports, ever` = part_all, `Reports, last 12 months` = part_12m, Recalls = recalls, `Reports in 2025` = next_12m, Failed = ifelse(y == 1, "Yes", "No")) %>% paged_dt(8)
 ```
-
-Research Question
-=====================================================================
-
-Row
----------------------------------------------------------------------
-
-### Our question
-
-```{r question-table}
-tribble(~Question, ~Features, ~Predicting, ~Baselines,
-  "Can we predict which car parts will fail, and which types of part fail most?",
-  "Past reports on the part and the car, months since the last report, car age, recalls, reports on the same part in related cars, and how the car was built (vPIC)",
-  "Yes/no: at least one owner reports this part on this car in the next 12 months", "1: Z score of last year's reports · 2: random forest") %>%
-  nice_kbl() %>% column_spec(1, bold = TRUE, width = "18em")
-```
-
-Row
----------------------------------------------------------------------
-
-### What the words mean {data-width=500}
-
-* **Car** = one make, model and model year, such as Honda Accord 2016. Not one single vehicle.
-* **Part** = one of `r n_parts` types, such as brakes or steering.
-* **Failure** = at least one owner complaint names that part. NHTSA has not checked each one.
-
-### Why not predict rejected deliveries? {data-width=500}
-
-* Our gold tables record rejected deliveries. That data is synthetic, and its rejects are drawn at random.
-* **No model can score well on it.** Even when given the true failure rate for every order size, the best possible PR AUC is `r f(oracle$best)`, against `r f(oracle$base)` for no skill.
-* So the target comes from real complaints.
-* **We still tested the gold reject rate as a feature.** It `r if (rate_stat > n_log) "passes" else "fails"` the BIC test, but so do `r pct(placebo_pass, 0)` of randomly shuffled versions, and `r pct(rate_p, 0)` do at least as well. It is left out anyway: synthetic rejects cannot know which real cars fail, so any link is chance.
-* Part manufacturers are explored in a plot, not predicted: complaints do not name them.
 
 Data Quality {data-navmenu="Exploratory Analysis"}
 =====================================================================
@@ -1143,95 +1202,6 @@ stats_kbl(stats_part)
 * **`r stats_part$"Type of part"[1]`** has the highest average (`r f(stats_part$Mean[1], 0)` reports per car).
 * **The most common value is 0** for every type of part. Most cars have few or no reports about any one part.
 * The SD is larger than the mean everywhere. Counts this uneven break the rules of an ordinary ANOVA, so the ANOVA page uses a log scale.
-
-ANOVA: Part Failures {data-navmenu="Exploratory Analysis"}
-=====================================================================
-
-Row {data-height=330}
----------------------------------------------------------------------
-
-### The question {data-width=500}
-
-**Do some types of part get more reports than others?**
-
-* **H₀:** all `r av_k` types of part have the same average (on a log scale).
-* **H₁:** at least one is different.
-
-<div class="callout">
-
-**Answer.** `r if (av_1$table[1, 5] < 0.05) "Yes. We reject H₀" else "We can't reject H₀"` (F = `r f(av_1$table[1, 4], 1)`, p `r pval(av_1$table[1, 5])`). The type of part explains about `r pct(av_r2, 0)` of the variation (`r pct(av_r2_range[1], 0)` to `r pct(av_r2_range[2], 0)` over 1,000 random draws). `r av_med$part[1]` and `r tolower(av_med$part[2])` get the most reports, and `r tolower(tail(av_med$part, 1))` the fewest.
-
-</div>
-
-### ANOVA table {data-width=500}
-
-```{r anova-table}
-tibble(Source = c("Type of part", "Residuals", "Total"), df = c(av_1$table$Df, sum(av_1$table$Df)), `Sum of squares` = f(c(av_1$table[, 2], sum(av_1$table[, 2])), 1), `Mean square` = c(f(av_1$table[, 3], 2), "—"),
-       F = c(f(av_1$table[1, 4], 2), "—", "—"), `p-value` = c(pval(av_1$table[1, 5]), "—", "—")) %>% nice_kbl(caption = paste(av_m, "car models, each with one randomly chosen type of part"))
-```
-
-F = variation between types of part ÷ variation within them. If H₀ were true, F would be close to 1.
-
-Row {data-height=620}
----------------------------------------------------------------------
-
-### Reports per car model, by type of part {data-width=680}
-
-```{r anova-box}
-plot_ly(av %>% mutate(part = factor(part, rev(as.character(av_med$part)))), x = ~n + 1, y = ~part, type = "box", text = ~car_model, line = list(color = GOLD, width = 1.5), fillcolor = "rgba(164,80,25,0.55)", marker = list(color = RED, size = 4, opacity = 0.7), boxpoints = "outliers") %>%
-  styled("Reports about one car model (log scale)", "Type of part", legend = FALSE) %>% layout(xaxis = list(type = "log", tickvals = c(1, 11, 101, 1001, 5001), ticktext = c("0", "10", "100", "1,000", "5,000")))
-```
-
-### What it shows {data-width=320}
-
-* The line in each box is the median, the box is the middle half, and red dots are unusual models.
-* **Most reported:** `r av_med$part[1]` (median `r f(av_med$median[1], 0)` per model), `r tolower(av_med$part[2])` (`r f(av_med$median[2], 0)`) and `r tolower(av_med$part[3])` (`r f(av_med$median[3], 0)`).
-* **Least reported:** `r tolower(tail(av_med$part, 1))` (`r f(tail(av_med$median, 1), 0)`).
-* `r sum(av_pair_p < 0.05)` of the `r length(av_pair_p)` pairs of parts clearly differ. The top two do `r if ("Engine" %in% av_same) "not: engine and electrical system are about level" else "too"`.
-* **Reported most is not the same as failing most.** Owners may report some problems more readily than others.
-
-Row {data-height=400}
----------------------------------------------------------------------
-
-### QQ plot: raw counts (`r tolower(ok_p(av_checks$shapiro_p[1]))`s) {data-width=333}
-
-```{r anova-qq-raw}
-qq_plot(av_raw, RED)
-```
-
-### QQ plot: the version we used (`r tolower(ok_p(av_checks$shapiro_p[3]))`es) {data-width=333}
-
-```{r anova-qq}
-qq_plot(resid(av_1$m), GOLD)
-```
-
-### Residuals vs. fitted: the version we used {data-width=333}
-
-```{r anova-resid}
-plot_ly(x = fitted(av_1$m), y = resid(av_1$m), text = av_1$g, type = "scatter", mode = "markers", marker = list(size = 6, color = GOLD, opacity = 0.8), hovertemplate = "%{text}: residual %{y:.2f}<extra></extra>") %>%
-  styled("Group average (log scale)", "Residual (log scale)", legend = FALSE, shapes = list(list(type = "line", x0 = 0, x1 = 1, xref = "paper", y0 = 0, y1 = 0, line = list(dash = "dash", color = TEXT))))
-```
-
-Row {data-height=430}
----------------------------------------------------------------------
-
-### Does it meet the assumptions? {data-width=600}
-
-```{r anova-checks}
-av_checks %>% transmute(Version, `Shapiro-Wilk W` = f(W, 3), `Normal residuals? (p)` = paste0(ok_p(shapiro_p), " (", pval(shapiro_p), ")"), `Levene F` = f(levene_F, 2), `Equal variance? (p)` = paste0(ok_p(levene_p), " (", pval(levene_p), ")"),
-                        `Independent rows?` = c("Fail", "Handled by blocks", "Pass")) %>% nice_kbl() %>% column_spec(1, bold = TRUE) %>% row_spec(3, background = "#5E3214")
-```
-
-* **Shapiro-Wilk** tests for normal residuals. **Levene** (around the median) tests for equal variance. Above 0.05, we found no clear violation.
-* QQ dots on the dashed line mean normal residuals.
-
-### How we made it fit {data-width=400}
-
-* **Log scale:** log(reports + 1) tames the few huge counts. We used the `r av_m` models with at least 100 reports.
-* **Independence:** each model has a count for all `r av_k` parts, and those are related. So each model was given one part at random.
-* **Not a lucky draw?** We repeated it 1,000 times. H₀ was rejected in `r pct(mean(av_many$p < 0.05), 0)` of draws, but both assumption tests passed in only `r pct(mean(av_many$shapiro_p >= 0.05 & av_many$levene_p >= 0.05), 0)`.
-* **Using all rows agrees.** With the car model as a block, F = `r f(av_block[[4]], 0)` (p `r pval(av_block[[5]])`), though those residuals fail the checks.
-* **Backups agree too.** Welch's ANOVA doesn't need equal variance (p `r pval(av_1$welch)`). Friedman's test needs no normality and uses all rows (p `r pval(av_fried$p.value)`).
 
 Metrics Guide
 =====================================================================
@@ -1527,6 +1497,95 @@ future %>% group_by(car) %>% slice_max(p, n = 3, with_ties = FALSE) %>% ungroup(
   formatStyle("Chance of a report, next 12 months", background = styleColorBar(c(0, 1), RUST), backgroundSize = "95% 60%", backgroundRepeat = "no-repeat", backgroundPosition = "center")
 ```
 
+ANOVA: Part Failures {data-navmenu="Results"}
+=====================================================================
+
+Row {data-height=330}
+---------------------------------------------------------------------
+
+### The question {data-width=500}
+
+**Do some types of part get more reports than others?**
+
+* **H₀:** all `r av_k` types of part have the same average (on a log scale).
+* **H₁:** at least one is different.
+
+<div class="callout">
+
+**Answer.** `r if (av_1$table[1, 5] < 0.05) "Yes. We reject H₀" else "We can't reject H₀"` (F = `r f(av_1$table[1, 4], 1)`, p `r pval(av_1$table[1, 5])`). The type of part explains about `r pct(av_r2, 0)` of the variation (`r pct(av_r2_range[1], 0)` to `r pct(av_r2_range[2], 0)` over 1,000 random draws). `r av_med$part[1]` and `r tolower(av_med$part[2])` get the most reports, and `r tolower(tail(av_med$part, 1))` the fewest.
+
+</div>
+
+### ANOVA table {data-width=500}
+
+```{r anova-table}
+tibble(Source = c("Type of part", "Residuals", "Total"), df = c(av_1$table$Df, sum(av_1$table$Df)), `Sum of squares` = f(c(av_1$table[, 2], sum(av_1$table[, 2])), 1), `Mean square` = c(f(av_1$table[, 3], 2), "—"),
+       F = c(f(av_1$table[1, 4], 2), "—", "—"), `p-value` = c(pval(av_1$table[1, 5]), "—", "—")) %>% nice_kbl(caption = paste(av_m, "car models, each with one randomly chosen type of part"))
+```
+
+F = variation between types of part ÷ variation within them. If H₀ were true, F would be close to 1.
+
+Row {data-height=620}
+---------------------------------------------------------------------
+
+### Reports per car model, by type of part {data-width=680}
+
+```{r anova-box}
+plot_ly(av %>% mutate(part = factor(part, rev(as.character(av_med$part)))), x = ~n + 1, y = ~part, type = "box", text = ~car_model, line = list(color = GOLD, width = 1.5), fillcolor = "rgba(164,80,25,0.55)", marker = list(color = RED, size = 4, opacity = 0.7), boxpoints = "outliers") %>%
+  styled("Reports about one car model (log scale)", "Type of part", legend = FALSE) %>% layout(xaxis = list(type = "log", tickvals = c(1, 11, 101, 1001, 5001), ticktext = c("0", "10", "100", "1,000", "5,000")))
+```
+
+### What it shows {data-width=320}
+
+* The line in each box is the median, the box is the middle half, and red dots are unusual models.
+* **Most reported:** `r av_med$part[1]` (median `r f(av_med$median[1], 0)` per model), `r tolower(av_med$part[2])` (`r f(av_med$median[2], 0)`) and `r tolower(av_med$part[3])` (`r f(av_med$median[3], 0)`).
+* **Least reported:** `r tolower(tail(av_med$part, 1))` (`r f(tail(av_med$median, 1), 0)`).
+* `r sum(av_pair_p < 0.05)` of the `r length(av_pair_p)` pairs of parts clearly differ. The top two do `r if ("Engine" %in% av_same) "not: engine and electrical system are about level" else "too"`.
+* **Reported most is not the same as failing most.** Owners may report some problems more readily than others.
+
+Row {data-height=400}
+---------------------------------------------------------------------
+
+### QQ plot: raw counts (`r tolower(ok_p(av_checks$shapiro_p[1]))`s) {data-width=333}
+
+```{r anova-qq-raw}
+qq_plot(av_raw, RED)
+```
+
+### QQ plot: the version we used (`r tolower(ok_p(av_checks$shapiro_p[3]))`es) {data-width=333}
+
+```{r anova-qq}
+qq_plot(resid(av_1$m), GOLD)
+```
+
+### Residuals vs. fitted: the version we used {data-width=333}
+
+```{r anova-resid}
+plot_ly(x = fitted(av_1$m), y = resid(av_1$m), text = av_1$g, type = "scatter", mode = "markers", marker = list(size = 6, color = GOLD, opacity = 0.8), hovertemplate = "%{text}: residual %{y:.2f}<extra></extra>") %>%
+  styled("Group average (log scale)", "Residual (log scale)", legend = FALSE, shapes = list(list(type = "line", x0 = 0, x1 = 1, xref = "paper", y0 = 0, y1 = 0, line = list(dash = "dash", color = TEXT))))
+```
+
+Row {data-height=430}
+---------------------------------------------------------------------
+
+### Does it meet the assumptions? {data-width=600}
+
+```{r anova-checks}
+av_checks %>% transmute(Version, `Shapiro-Wilk W` = f(W, 3), `Normal residuals? (p)` = paste0(ok_p(shapiro_p), " (", pval(shapiro_p), ")"), `Levene F` = f(levene_F, 2), `Equal variance? (p)` = paste0(ok_p(levene_p), " (", pval(levene_p), ")"),
+                        `Independent rows?` = c("Fail", "Handled by blocks", "Pass")) %>% nice_kbl() %>% column_spec(1, bold = TRUE) %>% row_spec(3, background = "#5E3214")
+```
+
+* **Shapiro-Wilk** tests for normal residuals. **Levene** (around the median) tests for equal variance. Above 0.05, we found no clear violation.
+* QQ dots on the dashed line mean normal residuals.
+
+### How we made it fit {data-width=400}
+
+* **Log scale:** log(reports + 1) tames the few huge counts. We used the `r av_m` models with at least 100 reports.
+* **Independence:** each model has a count for all `r av_k` parts, and those are related. So each model was given one part at random.
+* **Not a lucky draw?** We repeated it 1,000 times. H₀ was rejected in `r pct(mean(av_many$p < 0.05), 0)` of draws, but both assumption tests passed in only `r pct(mean(av_many$shapiro_p >= 0.05 & av_many$levene_p >= 0.05), 0)`.
+* **Using all rows agrees.** With the car model as a block, F = `r f(av_block[[4]], 0)` (p `r pval(av_block[[5]])`), though those residuals fail the checks.
+* **Backups agree too.** Welch's ANOVA doesn't need equal variance (p `r pval(av_1$welch)`). Friedman's test needs no normality and uses all rows (p `r pval(av_fried$p.value)`).
+
 Can We Say Why? {data-navmenu="Results"}
 =====================================================================
 
@@ -1702,10 +1761,177 @@ plot_ly(serious, y = ~fct_inorder(part), x = ~fire, type = "bar", orientation = 
 
 * **Too detailed for this data:** complaints say "engine" or "tires", not melted O-rings or a faulty tire pressure sensor (TPMS).
 
+What Can Teams Do? {data-navmenu="Results"}
+=====================================================================
+
+Row {data-height=500}
+---------------------------------------------------------------------
+
+### Two ways to look at risk {data-width=1000}
+
+<div class="callout">
+
+**Answer.** Use the prediction model to choose which parts to check. Use the simulated plant to test what a change would do. Neither replaces the other.
+
+</div>
+
+```{r plan-data}
+# Results of simulation/car_factory.py. One row per run, all simulated
+des <- readr::read_csv("../simulation/results/runs.csv", show_col_types = FALSE)
+des_avg <- function(name, column) mean(des[[column]][des$experiment == name])
+des_ci <- function(name, column) { v <- des[[column]][des$experiment == name]; qt(0.975, length(v) - 1) * sd(v) / sqrt(length(v)) }
+des_lost <- function(name) des_avg(name, "cars_behind") / 80   # 80 cars a day
+des_day <- function(name) paste0(f(des_lost(name), 1), " days lost (± ", f(des_ci(name, "cars_behind") / 80, 1), ")")
+ml_bin <- calib %>% filter(bin == 7)
+```
+
+```{r plan-compare}
+tribble(~` `, ~`Fixed plan (deterministic)`, ~`Plan with chance`, ~`Machine learning (probabilistic)`,
+  "Who sets the numbers?", "We do", "We do, plus the odds of bad luck", paste("The model learns them from", comma(n_complaints), "owner complaints"),
+  "What comes out?", "One answer", "A range", "A chance from 0 to 100%",
+  "What does it answer?", "How should the line run?", "How far can bad luck push it?", "Which parts will owners report next?",
+  "Example", paste("Every car takes", f(des_avg("Fixed plan", "build_hours"), 0), "hours to build"),
+    paste0(f(des_avg("Jidoka only", "build_hours"), 0), " hours on average. 9 in 10 cars take ", f(des_avg("Jidoka only", "build_low"), 0), " to ", f(des_avg("Jidoka only", "build_high"), 0)),
+    paste0("Parts given about a ", pct(ml_bin$said, 0), " chance were reported ", pct(ml_bin$happened, 0), " of the time"),
+  "10-day supplier shutdown, 1 day of spare stock", paste(f(des_lost("fixed plan, shutdown 10 d, spare 1 d"), 1), "days lost"), des_day("shutdown 10 d, spare 1 d"), "Can't answer",
+  "The same, with 4 days of spare stock", paste(f(des_lost("fixed plan, shutdown 10 d, spare 4 d"), 1), "days lost"), des_day("shutdown 10 d, spare 4 d"), "Can't answer",
+  "Checked against real events?", "No", "No", "Yes, 2025 complaints") %>%
+  nice_kbl(caption = "The first two columns come from the simulated plant. ± is the 95% range from chance.") %>% column_spec(1, bold = TRUE, width = "15em")
+```
+
+Row {data-height=470}
+---------------------------------------------------------------------
+
+### Build time: one answer or a range? {data-width=560}
+
+```{r plan-chart}
+tibble(plan = fct_rev(fct_inorder(c("Fixed plan", "Plan with chance"))), avg = c(des_avg("Fixed plan", "build_hours"), des_avg("Jidoka only", "build_hours")),
+       low = c(des_avg("Fixed plan", "build_low"), des_avg("Jidoka only", "build_low")), high = c(des_avg("Fixed plan", "build_high"), des_avg("Jidoka only", "build_high"))) %>%
+  plot_ly(x = ~avg, y = ~plan, type = "scatter", mode = "markers", marker = list(size = 16, color = c(GOLD, RED), symbol = c("diamond", "circle")),
+          error_x = ~list(type = "data", symmetric = FALSE, array = high - avg, arrayminus = avg - low, thickness = 3, width = 8, color = RED), customdata = ~paste(f(low, 0), "to", f(high, 0)),
+          hovertemplate = "%{y}: average %{x:.1f} hours. 9 in 10 cars take %{customdata}<extra></extra>") %>%
+  styled("Working hours per car", "Plan", legend = FALSE)
+```
+
+> The bar covers 9 in 10 cars. The fixed plan has no bar, because every car takes the same time. Simulated data.
+
+### How the two work together {data-width=440}
+
+1. **The model picks the part.** It ranks which parts owners will report.
+2. **The plant measures that part.** It counts how often its own line gets it wrong.
+3. **The simulation prices the problem.** The measured rate replaces our 5% assumption.
+
+**Step 2 can't be skipped.** A complaint rate is not a factory defect rate, because parts also wear out.
+
+```{r plan-defects}
+tibble(d = c("defects 2%", "Jidoka only", "defects 8%")) %>% rowwise() %>%
+  transmute(`Chance of a defect at each stage` = c("defects 2%" = "2%", "Jidoka only" = "5%", "defects 8%" = "8%")[[d]], `Build time (hours)` = f(des_avg(d, "build_hours"), 1), `Repair hours a day` = f(des_avg(d, "repair_hours_a_day"), 1)) %>%
+  ungroup() %>% nice_kbl(caption = "Step 3, for three possible defect rates")
+```
+
+Row {data-height=1080}
+---------------------------------------------------------------------
+
+### Questions and workflow {data-width=560}
+
+```{r plan-diagram}
+htmltools::img(src = knitr::image_uri("../docs/application-diagram.webp"), alt = "Questions that manufacturers, sellers and mechanics could ask of this data, with an example decision process for a manufacturer",
+               style = "display: block; margin: 0 auto; max-width: 100%; max-height: 1000px; background: white; border-radius: 8px;")
+```
+
+### What can the business and teams do about the data? {data-width=440}
+
+| Team | Question | Still needed |
+|---|---|---|
+| **Manufacturer** | How does this data affect where I get my parts? | Real supplier costs and quality |
+| **Seller or consumer** | What car should I buy? What can I sell? | Sales data |
+| **Dealership or mechanic** | What should I stock and work on? | Repair times and prices |
+| **Dealership or mechanic** | Would some cars save or make money? | Costs and margins |
+
+**Example: how a manufacturer could decide**
+
+1. **Study the plants.** Design experiments on failures, faults and revisions. *Start with the parts the model ranks highest.*
+2. **Contact suppliers.** Ask for an audit of raw materials, inventory and part costs.
+3. **Analyze both together.** Compare rework hours, sourcing, supplier costs and output. *The simulation covers rework and output.*
+4. **Test the budget.** Stress test it with a fixed plan, then with chance. *The simulation has no costs yet.*
+5. **Decide.**
+    * **Budget and findings line up:** proceed with a roadmap and timeline.
+    * **They conflict:** don't proceed until more testing is done.
+
+Factory Simulation {data-navmenu="Results"}
+=====================================================================
+
+Row {data-height=390}
+---------------------------------------------------------------------
+
+### What the simulated plant shows {data-width=600}
+
+```{r des-table}
+fixed_h <- des_avg("Fixed plan", "build_hours")
+tribble(~Question, ~Result,
+  "How long does a car take?", paste0(f(des_avg("Jidoka only", "build_hours"), 0), " working hours, ", f(fixed_h, 0), " of them work"),
+  "Does jidoka (stop and fix at once) help quality?", paste0("Repair work falls ", pct(1 - des_avg("Jidoka only", "repair_hours_a_day") / des_avg("Neither", "repair_hours_a_day"), 0), ". Faulty cars fall from ", f(des_avg("Neither", "faulty_per_1000"), 1), " to ", f(des_avg("Jidoka only", "faulty_per_1000"), 1), " per 1,000"),
+  "Does jidoka save time?", paste0("No. Each car takes ", f(des_avg("Jidoka only", "build_hours") - des_avg("Neither", "build_hours"), 1), " hours longer"),
+  "How long can a line stop last?", "Output drops once stops average about 25 minutes",
+  "What does a 10-day plastics shutdown cost?", paste(f(des_lost("shutdown 10 d, spare 1 d"), 1), "days of output, starting about 13 days later"),
+  "Does spare stock help?", paste("Four days of stock cuts that loss to", f(des_lost("shutdown 10 d, spare 4 d"), 1), "days")) %>%
+  nice_kbl() %>% column_spec(1, bold = TRUE, width = "18em")
+```
+
+**All results are simulated.** Stage hours come from one blog. Defect, repair and stock numbers are assumptions.
+
+### Jidoka and 5S {data-width=400}
+
+**Jidoka** means "stop and fix it now".
+
+1. A worker or machine spots a problem and stops the line.
+2. A signal light, called an andon, calls for help.
+3. The team fixes the problem before the car moves on.
+
+**5S** means "keep the workplace in order".
+
+1. **Sort:** remove what you don't need.
+2. **Set in order:** give every tool a place.
+3. **Shine:** clean the area.
+4. **Standardize:** do it the same way every time.
+5. **Sustain:** keep the habit.
+
+Row {data-height=440}
+---------------------------------------------------------------------
+
+### Build time when a line stop gets longer {data-width=560}
+
+```{r des-stops}
+stops <- des %>% filter(str_detect(experiment, "^stop ")) %>% mutate(minutes = readr::parse_number(experiment)) %>% group_by(minutes) %>%
+  summarise(avg = mean(build_hours), half = qt(0.975, n() - 1) * sd(build_hours) / sqrt(n()), cars = mean(cars_a_day))
+plot_ly(stops, x = ~minutes, y = ~avg, type = "scatter", mode = "lines+markers", line = list(color = GOLD), marker = list(color = GOLD, size = 10), error_y = ~list(type = "data", array = half, color = GOLD),
+        customdata = ~cars, hovertemplate = "%{x}-minute stops: %{y:.0f} hours per car, %{customdata:.1f} cars a day<extra></extra>") %>%
+  styled("Average line stop, minutes", "Build time, hours", legend = FALSE)
+```
+
+### Output lost in a supplier shutdown {data-width=440}
+
+```{r des-outage}
+des %>% filter(str_detect(experiment, "^shutdown (2|5|10) d")) %>% mutate(days = readr::parse_number(experiment), spare = readr::parse_number(str_extract(experiment, "spare [0-9.]+"))) %>%
+  group_by(days, spare) %>% summarise(lost = mean(cars_behind) / 80, .groups = "drop") %>% mutate(shutdown = fct_inorder(paste0(days, "-day shutdown"))) %>%
+  plot_ly(x = ~spare, y = ~lost, color = ~shutdown, colors = c(TEXT, GOLD, RED), symbol = ~shutdown, symbols = c("square", "circle", "diamond"), type = "scatter", mode = "lines+markers", marker = list(size = 10),
+          hovertemplate = "%{x} days of spare stock: %{y:.1f} days of output lost<extra></extra>") %>%
+  styled("Days of spare stock", "Days of output lost")
+```
+
+Row {data-height=170}
+---------------------------------------------------------------------
+
+### Conclusion
+
+* **Jidoka buys quality, not speed.** Spare stock protects output, but Just-in-Time keeps it low.
+* **Test both against budget** before changing a real plant.
+* The full report, with every assumption, is `simulation/results/report.html` in the project code.
+
 Conclusions
 =====================================================================
 
-Row {.tabset .tabset-fade data-height=520}
+Row {.tabset .tabset-fade data-height=590}
 ---------------------------------------------------------------------
 
 ### Summary
@@ -1716,8 +1942,9 @@ tribble(~Question, ~Answer, ~Evidence,
   "Which types of part fail most?", paste(by_part$Part[1:3], collapse = ", "), paste0("Reported on ", pct(by_part$Actual[1], 0), ", ", pct(by_part$Actual[2], 0), " and ", pct(by_part$Actual[3], 0), " of cars in 2025"),
   "Which model works, and why?", "Penalized logistic regression", paste0("Failures repeat, and scaled report counts, car age and type of part capture that. The penalty keeps many combined features in check. PR AUC: ", f(T_log$`PR AUC`, 3), " vs. ", f(T_bic$`PR AUC`, 3), " with BIC and ", f(T_rf$`PR AUC`, 3), " for the forest"),
   "Does vPIC help?", "It improves the fit, but barely the scores", paste0(sum(kept %in% vpic_x), " of 10 vPIC features stay after BIC, which falls by ", f(bic_without_vpic - now$bic, 0), " with them. Past reports carry most of the signal"),
+  "Do some types of part get more reports?", "Yes", paste0("ANOVA: F = ", f(av_1$table[1, 4], 1), ", p ", pval(av_1$table[1, 5]), ". ", av_med$part[1], " and ", tolower(av_med$part[2]), " lead"),
   "Can we say why a part fails?", "Only a hint, not proof", paste0("Cars with an electrical report were ", round(100 * why_row("Electrical system")$effect), " points more likely to get an engine report the next year. Unrelated parts also show about ", round(100 * why_net$check), " points. With exactly one report the gap is ", pts(why_t1$effect), " (", rng(why_t1), ")"),
-  "Do some types of part get more reports?", "Yes", paste0("ANOVA: F = ", f(av_1$table[1, 4], 1), ", p ", pval(av_1$table[1, 5]), ". ", av_med$part[1], " and ", tolower(av_med$part[2]), " lead")
+  "How does a fixed plan differ from the model?", "One gives an answer, the other a chance", paste0("The fixed plan says ", f(des_avg("Fixed plan", "build_hours"), 0), " hours per car. With chance it is ", f(des_avg("Jidoka only", "build_hours"), 0), ". Simulated, not measured")
 ) %>% nice_kbl() %>% column_spec(1:2, bold = TRUE)
 ```
 
@@ -1730,6 +1957,7 @@ tribble(~Question, ~Answer, ~Evidence,
 * **Part makers are unknown.** Complaints name the car brand, not the company that supplied the part.
 * **The gold tables are synthetic.** They give a plot and one tested feature, not evidence about real suppliers.
 * **24 brands, model years 2012 to 2022.** Results may differ for others.
+* **The factory is simulated.** We chose its settings, so it says nothing about a real plant.
 
 References
 =====================================================================
@@ -1770,6 +1998,12 @@ Row
 * Breiman, L. (2001). Random forests. *Machine Learning*, 45, 5–32. <https://doi.org/10.1023/A:1010933404324>
 * Saito, T., & Rehmsmeier, M. (2015). The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets. *PLOS ONE*. <https://doi.org/10.1371/journal.pone.0118432>
 * DeLong, E. R., DeLong, D. M., & Clarke-Pearson, D. L. (1988). Comparing the areas under two or more correlated ROC curves. *Biometrics*, 44(3), 837–845. <https://doi.org/10.2307/2531595>
+
+**Factory simulation**
+
+* Toyota. *Toyota Production System*, for jidoka and Just-in-Time (primary). <https://global.toyota/en/company/vision-and-philosophy/production-system/>
+* US EPA. *Lean Thinking and Methods - 5S* (government). <https://www.epa.gov/sustainability/lean-thinking-and-methods-5s>
+* Igorweb. (2025). *How Long Does It Take to Manufacture a Car?* A blog with no references, used for stage hours. <https://igorweb.org/home/how-long-does-it-take-to-manufacture-a-car/>
 
 **Guides** (secondary and tertiary)
 

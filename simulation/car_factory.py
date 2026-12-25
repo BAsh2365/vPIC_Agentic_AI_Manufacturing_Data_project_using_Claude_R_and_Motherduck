@@ -97,6 +97,11 @@ def defaults(**changes):
     return p
 
 
+# The same plant with chance switched off: every stage takes its middle time, and nothing breaks, varies or goes wrong
+FIXED_PLAN = {**{k: (statistics.fmean(SETTINGS[k][0]),) * 2 for k in HOURS.values()},
+              "defect_chance": 0.0, "breakdown_gap": 1e12, "lead_spread": 0.0}
+
+
 def sets_per_car(product):
     """How many sets of a product one car needs, counting every part it goes into."""
     if PRODUCTS[product][0] == 1:
@@ -326,8 +331,11 @@ def measure(f, warm, days):
     shipped = [c for c in f.finished if c.end >= a]
     # Build time: only cars that started late enough, and early enough to have had time to finish
     timed = [c for c in f.finished if a <= c.start <= b - 8 * DAY]
+    twentieths = statistics.quantiles((c.end - c.start for c in timed), n=20)
     out = {
         "build_hours": statistics.fmean(c.end - c.start for c in timed),
+        "build_low": twentieths[0],    # nine in ten cars fall between these two
+        "build_high": twentieths[-1],
         "cars_a_day": len(shipped) / (days - warm),
         "right_first_time": 100 * sum(not c.repaired and not c.defects for c in shipped) / len(shipped),
         "faulty_per_1000": 1000 * sum(c.defects > 0 for c in shipped) / len(shipped),

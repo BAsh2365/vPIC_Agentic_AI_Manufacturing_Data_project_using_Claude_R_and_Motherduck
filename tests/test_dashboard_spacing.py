@@ -11,7 +11,7 @@ import pytest
 from conftest import ROOT
 
 PAGE = ROOT / "dashboard" / "Part_Failures_Dashboard.html"
-PAGES = ["data-quality", "charts", "summary-statistics", "anova-part-failures", "will-a-part-fail", "which-parts-fail", "can-we-say-why"]
+PAGES = ["data-quality", "charts", "summary-statistics", "anova-part-failures", "will-a-part-fail", "which-parts-fail", "can-we-say-why", "what-can-teams-do", "factory-simulation"]
 BROWSER = next((b for b in [shutil.which(n) for n in ("msedge", "google-chrome", "chromium", "chrome")] + [
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Google\Chrome\Application\chrome.exe",
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"] if b and Path(b).exists()), None)
@@ -51,7 +51,7 @@ def test_chart_text_does_not_overlap(width, tmp_path):
     copy = tmp_path / "page.html"
     copy.write_text(page[:end] + MEASURE.replace("of PAGES", "of " + json.dumps(PAGES)) + page[end:], encoding="utf-8")
     done = subprocess.run([BROWSER, "--headless=new", "--disable-gpu", f"--user-data-dir={tmp_path / 'profile'}", f"--window-size={width},1000",
-                           "--virtual-time-budget=60000", "--dump-dom", copy.as_uri()], capture_output=True, timeout=180)
+                           "--virtual-time-budget=60000", "--dump-dom", copy.as_uri()], stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
     found = re.search(r'<pre id="MEASURED">(.*?)</pre>', done.stdout.decode("utf-8", "replace"), re.S)
     assert found, "the page did not finish loading"
     charts = json.loads(html.unescape(found[1]))

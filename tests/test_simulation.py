@@ -111,6 +111,14 @@ def test_shutdown_costs_output_and_spare_stock_helps():
     assert thin < thick
 
 
+def test_fixed_plan_has_no_chance_in_it():
+    """With chance switched off, every car takes the same time and the seed doesn't matter."""
+    a, b = (cf.Factory(seed=s, **cf.FIXED_PLAN).run(20) for s in (1, 2))
+    times = [c.end - c.start for c in a.finished]
+    assert times == pytest.approx([51.0] * len(times))
+    assert [c.end for c in a.finished] == [c.end for c in b.finished]
+
+
 def test_part_counts_and_unknown_settings():
     assert {p: cf.sets_per_car(p) for p in cf.PRODUCTS} == {
         "Metals": 8, "Plastics": 5, "Rubber": 3, "Sensors": 3, "Wiring": 2, "Small parts": 3,

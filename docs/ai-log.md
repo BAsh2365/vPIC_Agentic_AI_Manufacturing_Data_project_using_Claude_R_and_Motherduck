@@ -189,6 +189,16 @@ Contents:
 - **Done:** the `concise-writing` skill, with a test for sentence length.
 - **Left as written:** the two review reports and the bronze plan, which are records.
 
+### 12. Use a textbook format and compare the simulation with ML
+
+- **Asked:** put the report, README and dashboard in textbook order, and explain jidoka and 5S.
+- **Asked:** compare fixed parameters (the simulation) with probabilities (ML).
+- **Done:** introduction, abstract and terminology come first. Two new dashboard pages cover teams and the factory.
+- **AI feedback:** the simulation was not deterministic, because it includes random breakdowns and defects.
+- **Done:** a new fixed plan switches chance off, so all three can be compared.
+- **Result:** the fixed plan says 51 hours per car. Chance makes it 58.
+- **Limit:** ML scores never feed the simulation. A complaint rate is not a defect rate.
+
 ## What the AI got wrong
 
 | Mistake | Found by | Correction |

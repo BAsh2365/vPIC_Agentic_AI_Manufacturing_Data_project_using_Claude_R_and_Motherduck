@@ -1,12 +1,52 @@
 # vPIC Agentic ML Project by Bhargav Ashok
 
-**This project predicts which car parts owners will report as failing.** It joins large datasets on one platform, using an AI coding agent.
+## Introduction
 
-* **Data:** the US vehicle database (vPIC), NHTSA complaints and synthetic purchasing records.
-* **Pipeline:** bronze, silver and gold layers in [MotherDuck](https://motherduck.com/).
-* **Model:** a tuned logistic regression in R (PR AUC 0.787, no skill 0.240).
-* **Simulation:** a car factory with three supplier tiers.
-* **Agent:** [Claude Code](https://code.claude.com/docs) wrote most of the code. I set the plans, tests and rules.
+**Car owners report thousands of part failures to the US government each year.** This project asks which parts they will report next.
+
+It works in five steps:
+
+1. **Collect:** car records (vPIC), owner complaints (NHTSA) and synthetic purchasing data.
+2. **Clean:** three layers in [MotherDuck](https://motherduck.com/), from raw to ready.
+3. **Predict:** models in R learn from past complaints.
+4. **Explain:** statistical tests ask which parts fail most, and why.
+5. **Simulate:** a virtual car plant shows how parts and defects affect production.
+
+**Why both?** The simulation runs on numbers we set. The machine learning (ML) model gives chances learned from real reports. Comparing them shows what each can tell a business.
+
+[Claude Code](https://code.claude.com/docs) wrote most of the code. I set the plans, tests and rules.
+
+## Abstract
+
+* **Data:** 311,592 real complaints on 1,950 cars.
+* **Prediction works:** the main model scores PR AUC 0.787, against 0.240 for no skill.
+* **Parts differ:** electrical systems and engines get the most reports.
+* **Cause is unproven:** electrical problems are linked to later engine reports, nothing more.
+* **Simulation:** fixing defects at once cuts repair work 90%. Each car takes 2.1 hours longer.
+* **Chance matters:** a fixed plan says 51 hours per car. Adding chance makes it 58.
+
+## Terminology
+
+| Term | Meaning |
+|---|---|
+| **NHTSA** | The US road safety agency. Owners file complaints there |
+| **vPIC** | NHTSA's database of how each vehicle was built |
+| **Car** | One make, model and year, such as Honda Accord 2016 |
+| **Failure** | At least one owner complaint names the part. Nobody has confirmed it |
+| **No skill** | The score a random guess would get |
+| **PR AUC** | How well a model ranks real failures first. Higher is better |
+| **ROC AUC** | Chance of ranking a failure above a non-failure. A guess gets 0.5 |
+| **Kappa** | Agreement beyond luck. 0 is luck and 1 is perfect |
+| **ANOVA** | A test of whether group averages differ |
+| **H₀** | The starting assumption that nothing is going on |
+| **p-value** | How often chance alone would give such a result under H₀ |
+| **Propensity score** | A car's chance of having the problem. It pairs similar cars |
+| **Deterministic** | The same settings always give the same answer |
+| **Probabilistic** | The answer is a chance or a range |
+| **Discrete-event simulation (DES)** | A program that follows each car and part, event by event |
+| **Jidoka** | Stop the line and fix a defect the moment someone spots it |
+| **5S** | Keep the workplace in order: sort, set in order, shine, standardize, sustain |
+| **Tier 1, 2, 3** | Suppliers of main systems, smaller parts and raw materials |
 
 ## Tech stack
 
@@ -24,7 +64,145 @@
 | **Testing** | pytest, an R test script, headless Edge or Chrome |
 | **Diagrams and code hosting** | Excalidraw, Mermaid, Git, GitHub |
 
-## Architecture: phase 1 and phase 2
+## Results: the dashboard
+
+![Overview page with the main results and key findings](docs/screenshots/overview.png)
+
+**To view it:** download the Rmd and HTML files from [dashboard](dashboard).
+
+## Results: machine learning metrics
+
+**Question:** will owners report this part on this car within 12 months?
+
+**Answer:** yes, reports are predictable. Scores cover 31,994 car and part pairs from 2025, unseen in training.
+
+| Model | PR AUC | ROC AUC | F1 | Kappa |
+|---|---|---|---|---|
+| No skill | 0.240 | 0.500 | 0.387 | 0.000 |
+| Z score of last year's reports | 0.621 | 0.782 | 0.635 | 0.517 |
+| Random forest | 0.785 | 0.899 | 0.698 | 0.596 |
+| Logistic regression, features chosen by BIC | 0.785 | 0.900 | 0.695 | 0.596 |
+| **Penalized logistic regression (main model)** | **0.787** | **0.901** | 0.697 | **0.602** |
+
+The top three models nearly tie, so the main model's lead could be luck.
+
+**Limits:**
+
+* A complaint is not a confirmed defect.
+* Popular cars collect more complaints, so this doesn't rank car quality.
+* Supplier results are synthetic and say nothing about real companies.
+
+## Results: do some types of part get more reports?
+
+**Yes. Electrical systems and engines get the most reports, and tires the fewest.**
+
+* **Test:** one-way ANOVA on log counts for 17 part types (F = 6.2, p < 0.001).
+* **Assumptions:** Shapiro-Wilk (p = 0.163) and Levene (p = 0.079) both pass.
+* **Stability:** 1,000 random draws gave the same answer. Both checks passed in 58%.
+* **Cross-check:** Welch's ANOVA and Friedman's test agree.
+
+## Results: can we say why a part fails?
+
+**No. Electrical problems are linked to later engine reports, but no cause is proven.**
+
+**Metrics used**
+
+* Extra chance of an engine report, in percentage points with 95% ranges.
+* McNemar's test on matched pairs.
+* Two check parts, seats and wipers, which shouldn't affect engines.
+
+**Propensity score**
+
+* Treated cars had an electrical report in 2024. Control cars had none.
+* Matching paired 307 of 882 treated cars with a similar control.
+* **H₀:** electrical problems make no difference to engine reports in 2025.
+
+**What worked**
+
+* Engine reports followed for 55% of treated cars and 42% of controls (p < 0.001).
+* That is +13 points (6 to 20) in 2024.
+* Over 2019 to 2024, the gap was +12 points (8 to 16).
+
+**What didn't**
+
+* The check parts also moved over six years, which signals bias.
+* Subtracting them leaves +8 points (0 to 17) in 2024, which could be zero.
+* Over six years, +7 points (3 to 12) remain.
+* Cars with exactly one report show +7 points (-1 to 15, p = 0.14).
+* SUTVA fails: "electrical problem" covers batteries, wiring and sensors.
+* Weighting serious parts more didn't help (PR AUC 0.778 vs. 0.780).
+
+**Conclusion:** we can't reject H₀. A fair test needs sales numbers and repair records.
+
+## What can the business and teams do about the data?
+
+**Use ML to choose which parts to check. Use the simulation to test a change.**
+
+### Fixed plan, chance and ML
+
+| | Fixed plan (deterministic) | Plan with chance | ML (probabilistic) |
+|---|---|---|---|
+| **Who sets the numbers?** | We do | We do, plus the odds of bad luck | The model learns them from 311,592 complaints |
+| **What comes out?** | One answer | A range | A chance from 0 to 100% |
+| **What does it answer?** | How should the line run? | How far can bad luck push it? | Which parts will owners report next? |
+| **Example** | Every car takes 51 hours | 58 on average. 9 in 10 cars take 49 to 66 | Parts given about a 75% chance were reported 74% of the time |
+| **10-day supplier shutdown** | 8.6 days lost | 8.8 days lost | Can't answer |
+| **Same, with 4 days of stock** | 0 days lost | 0.3 days lost | Can't answer |
+| **Checked against real events?** | No | No | Yes, 2025 complaints |
+
+A fixed plan hides delays. Chance adds about 7 hours to the average car.
+
+### How they work together
+
+1. **ML picks the part** that owners are likely to report.
+2. **The plant measures** how often its own line gets that part wrong.
+3. **The simulation prices it.** The measured rate replaces our 5% assumption.
+
+**Step 2 can't be skipped.** A complaint rate is not a factory defect rate.
+
+### Questions each team can ask
+
+![Questions that manufacturers, sellers and mechanics could ask of this data, with an example decision process for a manufacturer](docs/application-diagram.webp)
+
+| Team | Question | What the data offers | Still needed |
+|---|---|---|---|
+| **Manufacturer** | How does this data affect where I get my parts? | Which part types owners report most | Real supplier costs and quality |
+| **Seller or consumer** | What car should I buy? What can I sell? | Reported parts for each car | Sales data |
+| **Dealership or mechanic** | What should I stock and work on? | Repairs to expect, led by electrical and engine | Repair times and prices |
+| **Dealership or mechanic** | Would some cars save or make money? | Nothing yet | Costs, prices and margins |
+
+### Example workflow: a manufacturer
+
+| Step | What to do | Tool here |
+|---|---|---|
+| **1. Study the plants** | Design experiments on failures, faults and revisions | ML ranks the parts to start with |
+| **2. Contact suppliers** | Request an audit of raw materials, inventory and part costs | None yet |
+| **3. Analyze both together** | Compare rework hours, sourcing, supplier costs and output | Simulation, for rework and output |
+| **4. Test the budget** | Stress test it with a fixed plan, then with chance | Simulation, once costs are added |
+| **5. Decide** | Budget and findings line up: proceed with a roadmap. They conflict: test more first | Your judgment |
+
+## Factory simulation (DES)
+
+**One missing part stops a car plant, and spare stock decides how badly.** [car_factory.py](simulation/car_factory.py) follows each car from raw materials to final test.
+
+![Animation of the simulated plant: three supplier tiers feed body, paint, assembly and final test, and red blocks are cars with a hidden defect](simulation/results/jidoka.gif)
+
+| Question | Result |
+|---|---|
+| How long does a car take? | 58 working hours, 51 of them work |
+| Does jidoka (stop and fix at once) help quality? | Repair work falls 90%. Faulty cars fall from 14.2 to 1.6 per 1,000 |
+| Does jidoka save time? | No. Each car takes 2.1 hours longer |
+| How long can a line stop last? | Output drops once stops average about 25 minutes |
+| What does a 10-day plastics shutdown cost? | 8.8 days of output, starting about 13 days later |
+| Does spare stock help? | Four days of stock cuts that loss to 0.3 days |
+
+**All results are simulated.** Stage hours come from one blog. Defect, repair and stock numbers are assumptions.
+
+**Conclusion:** jidoka buys quality, not speed. Spare stock protects output, but Just-in-Time keeps it low. Test both against budget before changing a real plant.
+
+**To run it:** double-click [Run_Car_Factory.bat](simulation/Run_Car_Factory.bat). The [report](simulation/results/report.html) explains jidoka, 5S and every assumption.
+
+## Methods: architecture
 
 ### Phase 1: build the pipeline and dashboard
 
@@ -61,7 +239,7 @@ Both reviewers used separate copies of the repo and got no project background.
 | Discrete-event simulation | A car plant and its suppliers |
 | Working safely with an agent | Skills, written context, guardrails and tests |
 
-## The data
+## Methods: the data
 
 | Source | Real? | Size | How it gets in |
 |---|---|---|---|
@@ -71,7 +249,7 @@ Both reviewers used separate copies of the repo and got no project background.
 
 **The synthetic data uses real vPIC IDs and planted errors.** The generator logs each error, which gives the cleaning tests an answer key.
 
-## Medallion layers
+## Methods: medallion layers
 
 | Layer | Contents | Check |
 |---|---|---|
@@ -81,7 +259,7 @@ Both reviewers used separate copies of the repo and got no project background.
 
 Silver flags or blanks the errors it can't fix. `vpic_mirror` holds the 97 vPIC tables, unchanged.
 
-## Data model
+## Methods: data model
 
 **The gold layer follows a star schema.** The design uses guides from [Qlik](https://www.qlik.com/us/data-modeling) and [Microsoft](https://learn.microsoft.com/en-us/power-bi/guidance/star-schema).
 
@@ -235,112 +413,7 @@ These are the tables the project reads, plus `vinschema`. Each PK is `id`.
 * Another 814 orders have no make. Gold repairs these from related tables.
 * Only one gold receipt still has no model.
 
-## The dashboard
-
-**Question:** will owners report this part on this car within 12 months?
-
-**Answer:** yes, reports are predictable. Scores cover 31,994 car and part pairs from 2025, unseen in training.
-
-| Model | PR AUC | ROC AUC | F1 | Kappa |
-|---|---|---|---|---|
-| No skill | 0.240 | 0.500 | 0.387 | 0.000 |
-| Z score of last year's reports | 0.621 | 0.782 | 0.635 | 0.517 |
-| Random forest | 0.785 | 0.899 | 0.698 | 0.596 |
-| Logistic regression, features chosen by BIC | 0.785 | 0.900 | 0.695 | 0.596 |
-| **Penalized logistic regression (main model)** | **0.787** | **0.901** | 0.697 | **0.602** |
-
-The top three models nearly tie, so the main model's lead could be luck.
-
-**To view it:** download the Rmd and HTML files from [dashboard](dashboard).
-
-**Limits:**
-
-* A complaint is not a confirmed defect.
-* Popular cars collect more complaints, so this doesn't rank car quality.
-* Supplier results are synthetic and say nothing about real companies.
-
-## Can we say why a part fails?
-
-**No. Electrical problems are linked to later engine reports, but no cause is proven.**
-
-**Metrics used**
-
-* Extra chance of an engine report, in percentage points with 95% ranges.
-* McNemar's test on matched pairs.
-* Two check parts, seats and wipers, which shouldn't affect engines.
-
-**Propensity score**
-
-* Treated cars had an electrical report in 2024. Control cars had none.
-* Matching paired 307 of 882 treated cars with a similar control.
-* **H₀:** electrical problems make no difference to engine reports in 2025.
-
-**What worked**
-
-* Engine reports followed for 55% of treated cars and 42% of controls (p < 0.001).
-* That is +13 points (6 to 20) in 2024.
-* Over 2019 to 2024, the gap was +12 points (8 to 16).
-
-**What didn't**
-
-* The check parts also moved over six years, which signals bias.
-* Subtracting them leaves +8 points (0 to 17) in 2024, which could be zero.
-* Over six years, +7 points (3 to 12) remain.
-* Cars with exactly one report show +7 points (-1 to 15, p = 0.14).
-* SUTVA fails: "electrical problem" covers batteries, wiring and sensors.
-* Weighting serious parts more didn't help (PR AUC 0.778 vs. 0.780).
-
-**Conclusion:** we can't reject H₀. A fair test needs sales numbers and repair records.
-
-## Do some types of part get more reports?
-
-**Yes. Electrical systems and engines get the most reports, and tires the fewest.**
-
-* **Test:** one-way ANOVA on log counts for 17 part types (F = 6.2, p < 0.001).
-* **Assumptions:** Shapiro-Wilk (p = 0.163) and Levene (p = 0.079) both pass.
-* **Stability:** 1,000 random draws gave the same answer. Both checks passed in 58%.
-* **Cross-check:** Welch's ANOVA and Friedman's test agree.
-
-## Factory simulation (discrete-event simulation)
-
-**One missing part stops a car plant, and spare stock decides how badly.** [car_factory.py](simulation/car_factory.py) follows each car from raw materials to final test.
-
-![Animation of the simulated plant: three supplier tiers feed body, paint, assembly and final test, and red blocks are cars with a hidden defect](simulation/results/jidoka.gif)
-
-**All results are simulated.** Stage hours come from one blog. Defect, repair and stock numbers are assumptions.
-
-**What it shows**
-
-| Question | Result |
-|---|---|
-| How long does a car take? | 58 working hours, 51 of them work |
-| Does jidoka (stop and fix at once) help quality? | Repair work falls 90%. Faulty cars fall from 14.2 to 1.6 per 1,000 |
-| Does jidoka save time? | No. Each car takes 2.1 hours longer |
-| How long can a line stop last? | Output drops once stops average about 25 minutes |
-| What does a 10-day plastics shutdown cost? | 8.8 days of output, starting about 13 days later |
-| Does spare stock help? | Four days of stock cuts that loss to 0.3 days |
-
-**How it affects the business**
-
-![Questions that manufacturers, sellers and mechanics could ask of this data, with an example decision process for a manufacturer](docs/application-diagram.webp)
-
-| Area | Decision it informs | Still needed |
-|---|---|---|
-| **Manufacturer** | How much spare stock to hold, and when to stop the line | Supplier prices and real plant data |
-| **Seller or consumer** | Which cars have parts that owners often report | Sales data |
-| **Dealership or mechanic** | Which repairs to expect, led by electrical and engine | Repair times and prices |
-
-The manufacturer row uses the simulation. The other two use the dashboard.
-
-**Conclusion:** jidoka buys quality, not speed. Spare stock protects output, but Just-in-Time keeps it low. Test both against budget before changing a real plant.
-
-**To run it:** double-click [Run_Car_Factory.bat](simulation/Run_Car_Factory.bat). The [report](simulation/results/report.html) lists every assumption.
-
-## Dashboard screenshot
-
-![Overview page with the main results and key findings](docs/screenshots/overview.png)
-
-## How Claude Code was used
+## Methods: how Claude Code was used
 
 | Practice | In this project |
 |---|---|
@@ -349,7 +422,7 @@ The manufacturer row uses the simulation. The other two use the dashboard.
 | **Tools** | The MotherDuck MCP server, for queries and checks |
 | **Subagents** | Two independent reviewers ([reports and fixes](docs/reviews/README.md)) |
 | **Guardrails** | LLM guardrails, security measures, code review |
-| **Code checks** | 147 automated tests, plus an R script that runs every dashboard panel |
+| **Code checks** | 148 automated tests, plus an R script that runs every dashboard panel |
 | **Honesty rules** | Cite sources, challenge assumptions, never invent data, flag luck |
 
 **What worked for a small data project:**
