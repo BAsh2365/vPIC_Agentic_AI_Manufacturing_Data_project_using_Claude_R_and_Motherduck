@@ -129,7 +129,7 @@ The top three models nearly tie, so the main model's lead could be luck.
 * Subtracting them leaves +8 points (0 to 17) in 2024, which could be zero.
 * Over six years, +7 points (3 to 12) remain.
 * Cars with exactly one report show +7 points (-1 to 15, p = 0.14).
-* SUTVA fails: "electrical problem" covers batteries, wiring and sensors.
+* SUTVA (Stable Unit Treatment Value Assumption) fails: "electrical problem" covers batteries, wiring and sensors. More on SUTVA assumptions: No interference: The outcome for any single unit (such as a person or group) depends only on the treatment they receive, not on the treatments assigned to other units. No hidden variations of treatment: There is only a single version of each treatment level, meaning the treatment is applied consistently across all subjects.
 * Weighting serious parts more didn't help (PR AUC 0.778 vs. 0.780).
 
 **Conclusion:** we can't reject H₀. A fair test needs sales numbers and repair records.
