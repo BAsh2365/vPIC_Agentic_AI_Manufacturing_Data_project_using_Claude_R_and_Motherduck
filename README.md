@@ -97,7 +97,7 @@ The top three models nearly tie, so the main model's lead could be luck.
 **Yes. Electrical systems and engines get the most reports, and tires the fewest.**
 
 * **Test:** one-way ANOVA on log counts for 17 part types (F = 6.2, p < 0.001).
-* **Assumptions:** Shapiro-Wilk (p = 0.163) and Levene (p = 0.079) both pass.
+* **Assumptions:** Shapiro-Wilk (p = 0.163) and Levene (p = 0.079) both pass. Normality verified with QQ-plot in dashboard after log transform is applied.
 * **Stability:** 1,000 random draws gave the same answer. Both checks passed in 58%.
 * **Cross-check:** Welch's ANOVA and Friedman's test agree.
 
