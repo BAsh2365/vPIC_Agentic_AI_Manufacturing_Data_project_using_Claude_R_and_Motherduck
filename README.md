@@ -182,6 +182,10 @@ A fixed plan hides delays. Chance adds about 7 hours to the average car.
 | **5. Decide** | Budget and findings line up: proceed with a roadmap. They conflict: test more first | Your judgment |
 
 ## Factory simulation (DES)
+<img width="846" height="650" alt="image" src="https://github.com/user-attachments/assets/84849c03-2f63-4292-8eeb-c436874fe484" />
+<img width="845" height="565" alt="image" src="https://github.com/user-attachments/assets/5ac652de-036d-46fd-bf3e-8e8a9abda677" />
+<img width="1234" height="611" alt="image" src="https://github.com/user-attachments/assets/4d2c4f59-a8b1-4a25-9de6-7f8a91f58999" />
+<img width="1226" height="633" alt="image" src="https://github.com/user-attachments/assets/3cab712f-760b-4daf-8a3e-bdf00c7497f4" />
 
 **One missing part stops a car plant, and spare stock decides how badly.** [car_factory.py](simulation/car_factory.py) follows each car from raw materials to final test.
 
@@ -200,7 +204,7 @@ A fixed plan hides delays. Chance adds about 7 hours to the average car.
 
 **Conclusion:** jidoka buys quality, not speed. Spare stock protects output, but Just-in-Time keeps it low. Test both against budget before changing a real plant.
 
-**To run it:** double-click [Run_Car_Factory.bat](simulation/Run_Car_Factory.bat). The [report](simulation/results/report.html) explains jidoka, 5S and every assumption.
+* The full report is here -> [report](simulation/results/report.html) explains jidoka, 5S and every assumption.
 
 ## Methods: architecture
 
