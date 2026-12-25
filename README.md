@@ -202,7 +202,7 @@ A fixed plan hides delays. Chance adds about 7 hours to the average car.
 
 **All results are simulated.** Stage hours come from one blog. Defect, repair and stock numbers are assumptions.
 
-**Conclusion:** jidoka buys quality, not speed. Spare stock protects output, but Just-in-Time keeps it low. Test both against budget before changing a real plant.
+**Conclusion (first pass through):** jidoka buys quality, not speed (even when paired with 5S methodology). Test both against budget before changing a real plant (did not include due to varyng budgets set by different car manufacturers, more data is needed).
 
 * The full report is here -> [report](simulation/results/report.html) explains jidoka, 5S and every assumption.
 
