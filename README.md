@@ -182,6 +182,7 @@ A fixed plan hides delays. Chance adds about 7 hours to the average car.
 | **5. Decide** | Budget and findings line up: proceed with a roadmap. They conflict: test more first | Your judgment |
 
 ## Factory simulation (DES)
+
 <img width="846" height="650" alt="image" src="https://github.com/user-attachments/assets/84849c03-2f63-4292-8eeb-c436874fe484" />
 <img width="845" height="565" alt="image" src="https://github.com/user-attachments/assets/5ac652de-036d-46fd-bf3e-8e8a9abda677" />
 <img width="1234" height="611" alt="image" src="https://github.com/user-attachments/assets/4d2c4f59-a8b1-4a25-9de6-7f8a91f58999" />
@@ -202,7 +203,8 @@ A fixed plan hides delays. Chance adds about 7 hours to the average car.
 
 **All results are simulated.** Stage hours come from one blog. Defect, repair and stock numbers are assumptions.
 
-**Conclusion (first pass through):** jidoka buys quality, not speed (even when paired with 5S methodology). It can show us where a process may take more time, or even tell us when defects are shipped out (which in turn causes reports/part failures). Test both against budget before changing a real plant (did not include due to varying budgets set by different car manufacturers, more data is needed).
+**Conclusion (first pass through):** jidoka buys quality, not speed (even when paired with 5S methodology). It can show us where a process may take more time, or even tell us when defects are shipped out (which in turn causes reports/part failures). We can also see the intervals wherre a faulty car is shipped out (with no baseline methodology vs Jidoka). The range/variability is less, in this example, for a faulty car shipment  
+when a manufacturing framework is applied. This shows that when we predcit car failures, its important to note the processes for how the car is made, to see if you need to make a deicsion within your organization. Test both against budget before changing a real plant (did not include due to varying budgets set by different car manufacturers, more data is needed).
 
 * The full report is here -> [report](simulation/results/report.html) explains jidoka, 5S and every assumption.
 
