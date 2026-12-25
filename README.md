@@ -108,7 +108,7 @@ The top three models nearly tie, so the main model's lead could be luck.
 **Metrics used**
 
 * Extra chance of an engine report, in percentage points with 95% ranges.
-* McNemar's test on matched pairs.
+* McNemar's test on matched pairs. It is statistical test for paired binary data that evaluates whether proportions change between two conditions. McNemar's test can isolate a causal effect when paired with designs that control for time and confounding variables.
 * Two check parts, seats and wipers, which shouldn't affect engines.
 
 **Propensity score**
