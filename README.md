@@ -388,6 +388,7 @@ The code and the statistics were each reviewed by a separate Claude agent that s
 * Boise State University. *The U.S. Automotive Industry Supply Chain: Challenges and Transformations* <https://www.boisestate.edu/cobe/blog/2025/02/the-u-s-automotive-industry-supply-chain-challenges-and-transformations/>
 * Toyota. *Toyota Production System: A production system based on the philosophy of achieving the complete elimination of waste in pursuit of the most efficient methods* <https://global.toyota/en/company/vision-and-philosophy/production-system/>
 * Excalidraw Diagrams. <https://github.com/excalidraw/excalidraw>
+* CodeRabbit. *Documentation*, the standard for the code review. <https://docs.coderabbit.ai/>
 
 **R packages:** [duckdb](https://CRAN.R-project.org/package=duckdb), [glmnet](https://CRAN.R-project.org/package=glmnet), [ranger](https://CRAN.R-project.org/package=ranger), [pROC](https://CRAN.R-project.org/package=pROC), [cluster](https://CRAN.R-project.org/package=cluster), [plotly](https://CRAN.R-project.org/package=plotly), [flexdashboard](https://CRAN.R-project.org/package=flexdashboard), [tidyverse](https://CRAN.R-project.org/package=tidyverse), [kableExtra](https://CRAN.R-project.org/package=kableExtra), [DT](https://CRAN.R-project.org/package=DT).
 
@@ -396,7 +397,6 @@ The code and the statistics were each reviewed by a separate Claude agent that s
 * Anthropic. *Claude Code* (agentic coding tool), with Claude Opus 5.6. Used for the Motherduck pipeline (via agent recipe documentation found here: [motherduck cookbook](https://github.com/motherduckdb/motherduck-cookbook) and here: [Motherduck agent skills](https://github.com/motherduckdb/agent-skills)), tests, SQL in Motherduck, Motherduck Dashboard Dives, R dashboard reference refactor (different/seperate project I had made with flexdashbaord in R), general ML modelling feedback (types of models, considered anomaly detection with isolation forests, but did not pan out well, even wth directed feature engineering suggestions and metrics) and this README, directed and reviewed by me (Bhargav Ashok). Commits made with it carry a `Co-Authored-By: Claude` line. <https://code.claude.com/docs>
 * Anthropic. *Claude Sonnet 5.6*, as a review subagent. It reviewed the code using CodeRabbit's published standards. The CodeRabbit tool itself was not run. [Report](docs/reviews/code_review.md)
 * Anthropic. *Claude Opus 5.6*, as a second review subagent. It reviewed the dashboard and statistics. [Report](docs/reviews/statistical_review.md)
-* CodeRabbit. *Documentation*, the standard for the code review. <https://docs.coderabbit.ai/>
 * Anthropic. *Claude Opus 5.5*. Used with a Python script to create the synthetic purchasing data.
 * Vincent, J. *Superpowers* (skills for coding agents). <https://github.com/obra/superpowers>
 * MotherDuck. *MCP server*, which connects the agent to the data. <https://motherduck.com/docs/sql-reference/mcp/>
