@@ -36,16 +36,16 @@ It works in five steps:
 | **No skill** | The score a random guess would get |
 | **PR AUC** | How well a model ranks real failures first. Higher is better |
 | **ROC AUC** | Chance of ranking a failure above a non-failure. A guess gets 0.5 |
-| **Kappa** | Agreement beyond luck. 0 is luck and 1 is perfect |
+| **Kappa** | Measures Overall Model accuracy. Agreement beyond luck. 0 is luck and 1 is perfect |
 | **ANOVA** | A test of whether group averages differ |
-| **H₀** | The starting assumption that nothing is going on |
+| **H₀** | Null Hypothesis: The starting assumption that nothing is going on |
 | **p-value** | How often chance alone would give such a result under H₀ |
 | **Propensity score** | A car's chance of having the problem. It pairs similar cars |
-| **Deterministic** | The same settings always give the same answer |
-| **Probabilistic** | The answer is a chance or a range |
+| **Deterministic** | Known Variables/conditions: The same settings always give the same answer |
+| **Probabilistic** | (ML): The answer/result is derived from a chance or a range |
 | **Discrete-event simulation (DES)** | A program that follows each car and part, event by event |
-| **Jidoka** | Stop the line and fix a defect the moment someone spots it |
-| **5S** | Keep the workplace in order: sort, set in order, shine, standardize, sustain |
+| **Jidoka** | Manufacturing methodoloy (more in DES section): Stop the line and fix a defect the moment someone spots it |
+| **5S** | Methodology (More in DES section): Keep the workplace in order: sort, set in order, shine, standardize, sustain |
 | **Tier 1, 2, 3** | Suppliers of main systems, smaller parts and raw materials |
 
 ## Tech stack
