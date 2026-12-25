@@ -10,7 +10,7 @@ It works in five steps:
 2. **Clean:** three layers in [MotherDuck](https://motherduck.com/), from raw to ready.
 3. **Predict:** models in R learn from past complaints.
 4. **Explain:** statistical tests ask which parts fail most, and why.
-5. **Simulate:** a virtual car plant shows how parts and defects affect production.
+5. **Simulate:** a virtual car plant shows how parts and defects occur from methodologies of production lines.
 
 **Why both?** The simulation runs on numbers we set. The machine learning (ML) model gives chances learned from real reports. Comparing them shows what each can tell a business.
 
