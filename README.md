@@ -508,6 +508,13 @@ The [AI log](docs/ai-log.md) records each request, result and mistake.
 └── requirements-dev.txt         Python packages for the tests
 ```
 
+## Things to improve
+
+- Code quality can be slightly better if I need to put a model into production (maybe into databricks with spark loads and faster processing for example).
+- Data Modelling can imrpove with real time processing, Data Snapshots, backups, possibly using CDC and SCD for real time processing within motherduck.
+- Creating an internal cost dashboard to compute pipeline cost if used for a realistic production pipeline.
+
+
 ## Sources
 
 ### Data (primary)
