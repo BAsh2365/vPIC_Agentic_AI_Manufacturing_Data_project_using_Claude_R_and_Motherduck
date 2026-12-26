@@ -5,7 +5,7 @@ View and Download MP4 here in repo (unfortunately cannot run the video and embed
 
 - The target audience is someone with Data Science Knowledge and anyone with operational manufacturing knowledge.
 - There are some typos in the video (that I have since fixed in the uploaded pptx slideshow)
-- Any feedback is appreciated (it can be about material, slide deck info, tone and intonation, etc.)! While latge parts of repo formatting and coding have largely become automated, understanding what to present, how to carry out the idea, and what to put in place become more important (conceptual planning in great detail, with human in the loop code review + statistical knowledge to supplement agents).
+- Any feedback is appreciated (it can be about material, slide deck info, tone and intonation, etc.)! While large parts of repo formatting and coding have largely become automated, understanding what to present, how to carry out the idea, and what to put in place become more important (conceptual planning in great detail, with human in the loop code review + statistical knowledge to supplement agents).
 
 ## Introduction
 
