@@ -1,4 +1,7 @@
-# vPIC Agentic ML Project by Bhargav Ashok
+# vPIC Agentic ML Project by Bhargav Ashok (VT Class of May 2027)
+
+## Project Slide Deck Presentation on Material (Dec. 2026)
+View and Download MP4 here in repo (unfortunately cannot run the video and embed it in the README, so please download the MP4 for the presentation): ![Slide Deck Video by Bhargav Ashok](https://github.com/BAsh2365/vPIC_Agentic_AI_Manufacturing_Data_project_using_Claude_R_and_Motherduck/blob/main/agentic_manufacturing_deck_B_Ashok.mp4)
 
 ## Introduction
 
