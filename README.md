@@ -5,7 +5,7 @@ View and Download MP4 here in repo (unfortunately cannot run the video and embed
 
 - The target audience is someone with Data Science Knowledge and anyone with operational manufacturing knowledge (maybe inclined towards SBOM, ERP/MES) in a specific 
 Buisness segment that combines the two areas.
-- There are some typos in the video (that I have since fixed in the uploaded pptx slideshow)
+- There are some typos in the video (that I have since fixed in the uploaded slideshow)
 - Any feedback is appreciated (it can be about material, slide deck info, tone and intonation, etc.)! While large parts of repo formatting and coding have largely become automated, understanding what to present, how to carry out the idea, and what to put in place become more important (conceptual planning in great detail, with human in the loop code review + statistical knowledge to supplement agents).
 
 - Slideshow can be viewed here: ![Slide Deck](https://github.com/BAsh2365/vPIC_Agentic_AI_Manufacturing_Data_project_using_Claude_R_and_Motherduck/blob/main/agentic_car_manufacturing_deck_Ashok_Bhargav.pdf)
