@@ -10,7 +10,7 @@ Buisness segment that combines the two areas.
 
 ## Introduction
 
-**Car owners report thousands of part failures to the US government each year.** This project asks which parts they will report next.
+**Car owners report thousands of part failures to the US government each year.** This project asks which parts they will report next (and how we can predict that).
 
 It works in five steps:
 
