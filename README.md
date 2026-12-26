@@ -8,6 +8,8 @@ Buisness segment that combines the two areas.
 - There are some typos in the video (that I have since fixed in the uploaded pptx slideshow)
 - Any feedback is appreciated (it can be about material, slide deck info, tone and intonation, etc.)! While large parts of repo formatting and coding have largely become automated, understanding what to present, how to carry out the idea, and what to put in place become more important (conceptual planning in great detail, with human in the loop code review + statistical knowledge to supplement agents).
 
+- Slideshow can be viewed here: ![Slide Deck](https://github.com/BAsh2365/vPIC_Agentic_AI_Manufacturing_Data_project_using_Claude_R_and_Motherduck/blob/main/agentic_car_manufacturing_deck_Ashok_Bhargav.pdf)
+
 ## Introduction
 
 **Car owners report thousands of part failures to the US government each year.** This project asks which parts they will report next (and how we can predict that).
