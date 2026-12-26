@@ -580,7 +580,7 @@ The [AI log](docs/ai-log.md) records each request, result and mistake.
   * **Dashboard:** refactored from a separate R flexdashboard I had made.
   * **Modeling:** general feedback. Isolation forests did not pan out, even with directed feature engineering.
   * **Commits:** carry a `Co-Authored-By: Claude` line.
-* Anthropic. *Claude Sonnet 5.6*, as a review subagent. It reviewed the code using CodeRabbit's published standards. The CodeRabbit tool itself was not run. [Report](docs/reviews/code_review.md)
+* Anthropic. *Claude Sonnet 5.6*, as a review subagent. It reviewed the code using CodeRabbit's published standards. The CodeRabbit tool itself was not run. [Report](docs/reviews/code_review.md). Also used for Slide deck formatting template.
 * Anthropic. *Claude Opus 5.6*, as a second review subagent. It reviewed the dashboard and statistics. [Report](docs/reviews/statistical_review.md)
 * Anthropic. *Claude Opus 5.5*. Used with a Python script to create the synthetic purchasing data.
 * Vincent, J. *Superpowers* (skills for coding agents). <https://github.com/obra/superpowers>
